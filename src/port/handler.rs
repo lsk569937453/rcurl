@@ -32,7 +32,7 @@ fn kill_process(pid: u32) -> Result<(), anyhow::Error> {
         return Err(anyhow!("Invalid PID"));
     }
 
-    let mut sys = System::new();
+    let mut sys = System::new()?;
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,
@@ -150,7 +150,7 @@ fn display_all_ports(ports: &[PortInfo]) {
 fn get_process_command(pid: u32) -> Option<String> {
     use sysinfo::ProcessRefreshKind;
 
-    let mut sys = System::new();
+    let mut sys = System::new().ok()?;
     // Refresh with full process information including command line
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
