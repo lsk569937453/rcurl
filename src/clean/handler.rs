@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
 /// Directories removed by `rcurl clean`: dependency caches and build outputs
@@ -272,16 +272,52 @@ fn display_relative(root: &Path, dir: &Path) -> String {
         .unwrap_or_else(|| dir.display().to_string())
 }
 
-/// Ask the user to confirm deletion. Anything but an affirmative answer
-/// (including EOF on a non-interactive stdin) cancels the clean.
+/// How long the delete prompt waits for an answer before it cancels. A prompt
+/// that nobody answers must not pin the calling shell forever: with a terminal
+/// that lost focus, `read_line` never returns and never sees EOF.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Ask the user to confirm deletion. Only an explicit yes proceeds; EOF, a
+/// timeout, or any other answer cancels the clean.
 fn confirm(prompt: &str) -> Result<bool, anyhow::Error> {
     print!("{} [y/N] ", prompt);
     std::io::stdout().flush()?;
 
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
-    let answer = answer.trim().to_lowercase();
-    Ok(answer == "y" || answer == "yes")
+    // Read stdin on a helper thread so a missing answer can be timed out. The
+    // thread is deliberately not joined: when the wait below gives up this
+    // process finishes, which tears the blocked read down with it.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut answer = String::new();
+        // EOF (piped, non-interactive stdin) yields an empty answer: cancel.
+        if std::io::stdin().read_line(&mut answer).is_ok() {
+            let _ = sender.send(answer);
+        }
+    });
+
+    let Some(answer) = wait_for_answer(&receiver, CONFIRM_TIMEOUT) else {
+        println!(
+            "\nNo answer within {}s, treating it as N.",
+            CONFIRM_TIMEOUT.as_secs()
+        );
+        return Ok(false);
+    };
+
+    Ok(is_affirmative(&answer))
+}
+
+/// Wait for the answer produced by the stdin reader, but never longer than
+/// `timeout`. `None` means no answer arrived (timeout, or the reader died).
+fn wait_for_answer(
+    receiver: &std::sync::mpsc::Receiver<String>,
+    timeout: Duration,
+) -> Option<String> {
+    receiver.recv_timeout(timeout).ok()
+}
+
+/// Only an explicit yes proceeds; an empty or unexpected answer cancels.
+fn is_affirmative(answer: &str) -> bool {
+    matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
 /// Parallel directory size calculation (same approach as the disk command).
@@ -405,5 +441,46 @@ mod tests {
         assert!(protected.is_empty());
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn is_affirmative_requires_an_explicit_yes() {
+        for yes in ["y", "Y", "yes", "YES", " y \n"] {
+            assert!(is_affirmative(yes), "expected affirmative for {yes:?}");
+        }
+        for no in ["", "n", "no", "yeah", "\n", "y n"] {
+            assert!(!is_affirmative(no), "expected cancel for {no:?}");
+        }
+    }
+
+    #[test]
+    fn wait_for_answer_gives_up_when_nobody_answers() {
+        // Receiver with no reader is the "prompt lost the terminal" case that
+        // used to block the calling shell forever.
+        let (_sender, receiver) = std::sync::mpsc::channel::<String>();
+        let timeout = Duration::from_millis(80);
+        let started = Instant::now();
+
+        let answer = wait_for_answer(&receiver, timeout);
+
+        assert!(
+            answer.is_none(),
+            "an unanswered prompt must not produce an answer"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "wait_for_answer must return within the timeout, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn wait_for_answer_returns_the_piped_answer() {
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        sender.send("y\n".to_string()).unwrap();
+
+        let answer = wait_for_answer(&receiver, Duration::from_millis(80));
+
+        assert_eq!(answer.as_deref(), Some("y\n"));
     }
 }
