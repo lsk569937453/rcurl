@@ -1,7 +1,7 @@
 # rcurl — Blood rewrite
 
 This directory contains a re-implementation of rcurl's command-line logic in
-[Blood](https://github.com/anomalyco/blood) (v0.0.26). It lives in its own workspace at the
+[Blood](https://github.com/anomalyco/blood) (v0.0.27). It lives in its own workspace at the
 repository root (`workspace.blood`) alongside the original Rust sources, so both versions can
 be compared while the rewrite settles.
 
@@ -13,7 +13,7 @@ be compared while the rewrite settles.
 | `blood/package.blood` | The `rcurl` package manifest (`entry: rcurl.main`, deps and FFI/caps) |
 | `blood/src/` | Source code (namespace `rcurl.*`), grouped by module (see the tree below) |
 | `blood/tests/` | Unit tests (`*_tests.blood`, namespace `rcurl.tests`), kept out of `src/` |
-| `vendor/` | Pinned copies of the Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.26 |
+| `vendor/` | Pinned copies of the Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.27 |
 | `tools/*_server.py` | Local HTTP / telnet / FTP servers used to verify the commands by hand |
 
 ### Source layout
@@ -45,7 +45,7 @@ on-disk paths, so moving a file between folders does not change its API. Tests l
 
 ## Build, test and lint
 
-The workspace needs Blood 0.0.26 and Clang 16+ (for example the SDK installs under
+The workspace needs Blood 0.0.27 and Clang 16+ (for example the SDK installs under
 `D:\sdk\blood` and `D:\sdk\llvm-23.1.7`). From the repository root:
 
 ```powershell
@@ -120,7 +120,7 @@ formats are ported from the Rust implementation:
 
 ## Deliberate differences and limitations
 
-Blood 0.0.26's `http` package and the available system tools constrain a few corners:
+Blood 0.0.27's `http` package and the available system tools constrain a few corners:
 
 - **`--http2` / `--http2-prior-knowledge`** are accepted, but requests currently fall back to
   HTTP/1.1 with a warning: `http.ClientFetch` talks HTTP/1.1 and the bundled Windows `curl` on

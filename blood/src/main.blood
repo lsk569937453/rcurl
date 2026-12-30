@@ -9,6 +9,7 @@ pub fn main() -> u8 {
         terminal.HostSys,
         terminal.TermWakeCtlSys,
         http.DnsLookup,
+        tls.Unaudited,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
     } {
         let args = std.os.args()

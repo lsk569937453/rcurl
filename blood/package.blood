@@ -5,6 +5,7 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", caps: [.Fs] }
         Dep { name: "git", caps: [.Env, .Fs], allow_ffi: true }
         Dep { name: "tui", caps: [.Env], allow_ffi: true }
         Dep { name: "terminal", caps: [.Env], allow_ffi: true }

@@ -18,11 +18,10 @@ Workspace {
         "vendor/ansi"
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["git", "diff"], allow_ffi: true }
-        Grant { via: ["git", "walk"], caps: [.Env, .Fs], allow_ffi: true }
-        Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["git", "diff"], allow_ffi: true }
+        Grant { source: .Blood, via: ["git", "walk"], caps: [.Env, .Fs], allow_ffi: true }
+        Grant { source: .Blood, via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }
     ]
 }
