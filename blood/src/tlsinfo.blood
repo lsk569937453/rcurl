@@ -41,7 +41,7 @@ priv fn value_after_colon(text: str, needle: str) -> Option<str> {
 }
 
 priv fn json_str(value: str) -> str {
-    let out = "\"".clone()
+    let out = "\""
     out.push(rcurl.common.json_escape(value))
     out.push("\"")
     out
@@ -111,7 +111,7 @@ priv fn cert_date_epoch(d: CertDate) -> i64 {
 
 priv fn cert_date_iso(d: CertDate) -> str {
     if !d.valid {
-        return "".clone()
+        return ""
     }
     let mo: str = if d.month < 10 { "0${d.month}" } else { "${d.month}" }
     let da: str = if d.day < 10 { "0${d.day}" } else { "${d.day}" }
@@ -152,11 +152,11 @@ struct CertDetails {
 }
 
 priv fn parse_cert_text(text: str) -> CertDetails {
-    let subject: str = line_after(text, "subject=") ?? "".clone()
-    let issuer: str = line_after(text, "issuer=") ?? "".clone()
-    let serial: str = line_after(text, "serial=") ?? "".clone()
-    let not_before: str = line_after(text, "notBefore=") ?? "".clone()
-    let not_after: str = line_after(text, "notAfter=") ?? "".clone()
+    let subject: str = line_after(text, "subject=") ?? ""
+    let issuer: str = line_after(text, "issuer=") ?? ""
+    let serial: str = line_after(text, "serial=") ?? ""
+    let not_before: str = line_after(text, "notBefore=") ?? ""
+    let not_after: str = line_after(text, "notAfter=") ?? ""
 
     // Subject alternative names live after the extension heading.
     let sans: Vec<str> = []
@@ -185,8 +185,8 @@ priv fn parse_cert_text(text: str) -> CertDetails {
     }
 
     let key_size: Option<u64> = .None
-    let sig_alg: str = "".clone()
-    let pk_alg: str = "".clone()
+    let sig_alg: str = ""
+    let pk_alg: str = ""
     let seen_sig = false
     i = 0
     while i < lines.len() {
@@ -224,7 +224,7 @@ priv fn parse_cert_text(text: str) -> CertDetails {
 }
 
 fn cert_info_text(c: CertDetails) -> str {
-    let s = "Certificate Information:\n".clone()
+    let s = "Certificate Information:\n"
     s.push("  Subject: ${c.subject}\n")
     s.push("  Issuer: ${c.issuer}\n")
     s.push("  Serial Number: ${c.serial_number}\n")
@@ -251,11 +251,11 @@ fn cert_info_json(host: str, c: CertDetails) -> str needs { std.sys.Clock } {
     let now_secs = std.sys.Clock.wall().ns / 1_000_000_000
     let diff = cert_date_epoch(na) - now_secs
     let days_left: i64 = diff / 86400
-    let status: str = if days_left < 0 { "EXPIRED".clone() } else if days_left < 30 { "EXPIRING_SOON".clone() } else { "OK".clone() }
+    let status: str = if days_left < 0 { "EXPIRED" } else if days_left < 30 { "EXPIRING_SOON" } else { "OK" }
     let issuer_simple = simple_issuer(c.issuer.clone())
     let nb_iso = cert_date_iso(nb)
     let na_iso = cert_date_iso(na)
-    let o = "{\n".clone()
+    let o = "{\n"
     o.push("  \"host\": \"${rcurl.common.json_escape(host)}\",\n")
     o.push("  \"issuer\": \"${rcurl.common.json_escape(issuer_simple)}\",\n")
     o.push("  \"not_before\": \"${nb_iso}\",\n")
@@ -286,7 +286,7 @@ fn cert_info_json(host: str, c: CertDetails) -> str needs { std.sys.Clock } {
 }
 
 fn tls_info_json(version: str, cipher: str) -> str {
-    let o = "{\n".clone()
+    let o = "{\n"
     o.push("  \"tls_version\": \"${rcurl.common.json_escape(version)}\",\n")
     o.push("  \"cipher_suite\": \"${rcurl.common.json_escape(cipher)}\",\n")
     o.push("  \"peer_certificates\": []\n")
@@ -338,10 +338,10 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
     let port: u16 = port_of(url, 443)
     let args: Vec<str> = rcurl.common.strs(["s_client", "-connect", "${host}:${port}", "-servername"])
     args.push(host.clone())
-    args.push("-showcerts".clone())
+    args.push("-showcerts")
     match o.cert_path {
         .Some(path) => {
-            args.push("-CAfile".clone())
+            args.push("-CAfile")
             args.push(path.clone())
         }
         .None => (),
@@ -359,12 +359,12 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
         .None => match line_after(combined.clone(), "New,") {
             .Some(v) => {
                 let parts = v.split(",")
-                if parts.len() > 0 { parts[0].trim().clone() } else { "".clone() }
+                if parts.len() > 0 { parts[0].trim().clone() } else { "" }
             }
-            .None => "".clone(),
+            .None => "",
         },
     }
-    let cipher: str = "".clone()
+    let cipher: str = ""
     for raw in combined.lines() {
         let line: str = raw.trim().clone()
         if line.starts_with("Cipher") && line.contains(":") {
@@ -418,7 +418,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
     if o.tls_info_json {
         rcurl.common.outln(tls_info_json(version.clone(), cipher.clone()))
     } else if o.tls_info {
-        let s = "TLS Handshake Information:\n".clone()
+        let s = "TLS Handshake Information:\n"
         s.push("  TLS Version: ${version}\n")
         s.push("  Cipher Suite: ${cipher}\n")
         s.push("  Number of Certificates: 0\n")

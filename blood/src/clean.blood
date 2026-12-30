@@ -42,7 +42,7 @@ pub fn find_clean_dirs(target: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs }
 }
 
 priv fn plural_directory(count: u64) -> str {
-    if count == 1 { "directory".clone() } else { "directories".clone() }
+    if count == 1 { "directory" } else { "directories" }
 }
 
 priv fn protected_list(target: str, protected: Vec<str>) -> str {

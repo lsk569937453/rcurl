@@ -22,7 +22,7 @@ pub fn run(target: str) -> u8 needs { std.sys.Host } {
         entries.push(DiskEntry {
             display_name: rcurl.common.truncate_for_display(name, 48),
             size: rcurl.common.format_bytes(st.len),
-            file_type: "FILE".clone(),
+            file_type: "FILE",
         })
     } else if st.kind is .Dir {
         let children: Vec<std.sys.DirEntry> = std.sys.Fs.list(target) catch { e => {
@@ -48,14 +48,14 @@ pub fn run(target: str) -> u8 needs { std.sys.Host } {
             entries.push(DiskEntry {
                 display_name: rcurl.common.truncate_for_display(d.0, 48),
                 size: rcurl.common.format_bytes(d.1),
-                file_type: "DIR".clone(),
+                file_type: "DIR",
             })
         }
         for f in files {
             entries.push(DiskEntry {
                 display_name: rcurl.common.truncate_for_display(f.0, 48),
                 size: rcurl.common.format_bytes(f.1),
-                file_type: "FILE".clone(),
+                file_type: "FILE",
             })
         }
     }

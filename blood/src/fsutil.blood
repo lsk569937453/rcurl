@@ -46,7 +46,7 @@ pub fn extension_of(path: str) -> str {
     let name = base_name(path)
     let dot: u64 = std.text.rfind(name, ".") ?? std.u64.MAX
     if dot == std.u64.MAX || dot == 0 {
-        return "".clone()
+        return ""
     }
     rcurl.common.lower(name[dot + 1..].clone())
 }

@@ -94,7 +94,7 @@ pub fn on_event(mut s: HistoryUi, ev: terminal.Event) -> tui.Action {
             }
             if ctrl {
                 if code == 'u' || code == 'U' {
-                    s.query = "".clone()
+                    s.query = ""
                     s.selected = 0
                     return .Redraw
                 }
@@ -104,7 +104,7 @@ pub fn on_event(mut s: HistoryUi, ev: terminal.Event) -> tui.Action {
                 return .None
             }
             if code == terminal.KEY_ESCAPE {
-                s.query = "".clone()
+                s.query = ""
                 s.search = false
                 s.selected = 0
                 return .Redraw
@@ -212,12 +212,12 @@ pub fn draw(state: HistoryUi, mut v: tui.View<UiMsg>) {
             for pos in start..end {
                 let cmd: str = state.entries[filtered[pos]].clone()
                 let shown = rcurl.history.display_command(cmd, 100)
-                let marker: str = if pos == sel { "> ".clone() } else { "  ".clone() }
+                let marker: str = if pos == sel { "> " } else { "  " }
                 v.text("${marker}${shown}", .{ bold: pos == sel, reverse: pos == sel })
             }
         }
         let status: str = if state.entries.len() == 0 {
-            "Press q/Esc to quit".clone()
+            "Press q/Esc to quit"
         } else if filtered.len() == 0 {
             "0 matches · total ${state.entries.len()}".clone()
         } else {
@@ -226,9 +226,9 @@ pub fn draw(state: HistoryUi, mut v: tui.View<UiMsg>) {
         }
         v.text(status, .{ dim: true, align: .Center })
         let hint: str = if state.search {
-            "type to filter · Backspace edit · Esc cancel".clone()
+            "type to filter · Backspace edit · Esc cancel"
         } else {
-            "↑/↓ move · / search · Enter run · q quit".clone()
+            "↑/↓ move · / search · Enter run · q quit"
         }
         v.text(hint, .{ dim: true, align: .Center })
     }
@@ -284,13 +284,13 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs {
 
     let state = HistoryUi {
         entries: commands,
-        query: "".clone(),
+        query: "",
         selected: 0,
         search: false,
         confirmed: false,
-        chosen: "".clone(),
+        chosen: "",
     }
-    let config = tui.RunConfig { title: "Command History".clone() }
+    let config = tui.RunConfig { title: "Command History" }
     let rt = tui.Runtime.new<UiMsg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)

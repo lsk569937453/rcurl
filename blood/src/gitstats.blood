@@ -316,10 +316,10 @@ priv fn collect_commits(root: str) -> Result<Vec<CommitRec>, str> needs { std.sy
         let author: str = fields[2].clone()
         let parents: str = fields[3].clone()
         let ptoks = std.text.split_whitespace(parents)
-        let parent: str = if ptoks.len() > 0 { ptoks[0].clone() } else { "".clone() }
+        let parent: str = if ptoks.len() > 0 { ptoks[0].clone() } else { "" }
         let dargs = rcurl.common.strs(["-C", root.clone(), "diff-tree", "--no-commit-id", "--numstat", "-r", "--no-renames"])
         if parent.len() == 0 {
-            dargs.push("--root".clone())
+            dargs.push("--root")
         } else {
             dargs.push(parent)
         }
@@ -355,11 +355,11 @@ priv fn ext_of_path(path: str) -> str {
     let name = rcurl.fsutil.base_name(path)
     let dot: u64 = std.text.rfind(name, ".") ?? std.u64.MAX
     if dot == std.u64.MAX || dot == 0 {
-        return "".clone()
+        return ""
     }
     let ext: str = name[dot + 1..].clone()
     if ext.len() > 10 {
-        "".clone()
+        ""
     } else {
         ext
     }
@@ -393,11 +393,11 @@ priv fn batch_line_counts(root: str, hashes: Vec<str>) -> Vec<u64> needs { std.s
         .Ok(_) => (),
         .Err(_) => return counts,
     }
-    let script = "git -C \"".clone()
+    let script = "git -C \""
     script.push(root.clone())
-    script.push("\" cat-file --batch < \"".clone())
+    script.push("\" cat-file --batch < \"")
     script.push(tmp.clone())
-    script.push("\"".clone())
+    script.push("\"")
     let cmd = std.sys.shell_command(script)
     let bout = std.sys.run_bytes(cmd, 1024 * 1024 * 1024) catch { _ => {
         std.sys.Fs.remove(tmp) catch { _ => () }
@@ -476,7 +476,7 @@ priv fn analyze_files(root: str) -> Result<(i64, str, Vec<FileExt>), str> needs 
     let avg: str = if total_files > 0 {
         std.text.fmt_f64_fixed(total_size.to_f64() / total_files.to_f64(), 2)
     } else {
-        "0.00".clone()
+        "0.00"
     }
     return .Ok((total_files, avg, exts))
 }
@@ -509,7 +509,7 @@ priv fn analyze_tags(root: str) -> Result<(Vec<TagOut>, i64, str), str> needs { 
         let log_args = rcurl.common.strs(["-C", root.clone(), "log", "--format=%an"])
         log_args.push(tname.clone())
         if i > 0 {
-            let prev_arg = "^".clone()
+            let prev_arg = "^"
             prev_arg.push(raw_tags[i - 1].0.clone())
             log_args.push(prev_arg)
         }
@@ -542,7 +542,7 @@ priv fn analyze_tags(root: str) -> Result<(Vec<TagOut>, i64, str), str> needs { 
     let average: str = if total_tags > 0 {
         std.text.fmt_f64_fixed(total_commits.to_f64() / total_tags.to_f64(), 2)
     } else {
-        "0.00".clone()
+        "0.00"
     }
     items.sort_by { a, b => b.date.cmp(a.date) }
     .Ok((items, total_tags, average))
@@ -829,7 +829,7 @@ priv fn analyze(root: str) -> Result<GitStats, str> needs { std.sys.Host } {
     let ti_avg = tag_info.2
 
     let project_name = rcurl.fsutil.base_name(root)
-    let name: str = if project_name.len() == 0 { "repository".clone() } else { project_name }
+    let name: str = if project_name.len() == 0 { "repository" } else { project_name }
     let first_dt = local_dt(commits[0].secs)
     let last_dt = local_dt(commits[commits.len() - 1].secs)
     let age: i64 = commits[commits.len() - 1].secs / 86400 - commits[0].secs / 86400 + 1
@@ -946,14 +946,14 @@ pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host } {
 // ---------------------------------------------------------------------------
 
 priv fn jq(s: str) -> str {
-    let out = "\"".clone()
+    let out = "\""
     out.push(rcurl.common.json_escape(s))
     out.push("\"")
     out
 }
 
 priv fn j_i32_i64(items: Vec<(i32, i64)>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -965,7 +965,7 @@ priv fn j_i32_i64(items: Vec<(i32, i64)>) -> str {
 }
 
 priv fn j_str_i64(items: Vec<(str, i64)>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -977,7 +977,7 @@ priv fn j_str_i64(items: Vec<(str, i64)>) -> str {
 }
 
 priv fn j_authors(items: Vec<(str, i64)>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -989,7 +989,7 @@ priv fn j_authors(items: Vec<(str, i64)>) -> str {
 }
 
 priv fn j_i64s(items: Vec<i64>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -1001,7 +1001,7 @@ priv fn j_i64s(items: Vec<i64>) -> str {
 }
 
 priv fn j_strs(items: Vec<str>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -1013,7 +1013,7 @@ priv fn j_strs(items: Vec<str>) -> str {
 }
 
 priv fn j_author_out(a: AuthorOut) -> str {
-    let o = "{".clone()
+    let o = "{"
     o.push("\"author_name\":${jq(a.name)},")
     o.push("\"total_commit\":${a.total_commit},")
     o.push("\"total_added\":${a.total_added},")
@@ -1026,7 +1026,7 @@ priv fn j_author_out(a: AuthorOut) -> str {
 }
 
 priv fn j_champion(c: Champion) -> str {
-    let o = "{".clone()
+    let o = "{"
     o.push("\"date\":${jq(c.date)},")
     o.push("\"author_name\":${jq(c.author_name)},")
     o.push("\"count_of_commit_of_author\":${c.count_of_commit_of_author},")
@@ -1050,7 +1050,7 @@ priv fn j_tag(t: TagOut) -> str {
 }
 
 priv fn j_author_outs(items: Vec<AuthorOut>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -1062,7 +1062,7 @@ priv fn j_author_outs(items: Vec<AuthorOut>) -> str {
 }
 
 priv fn j_champions(items: Vec<Champion>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -1074,7 +1074,7 @@ priv fn j_champions(items: Vec<Champion>) -> str {
 }
 
 priv fn j_extensions(items: Vec<FileExt>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -1086,7 +1086,7 @@ priv fn j_extensions(items: Vec<FileExt>) -> str {
 }
 
 priv fn j_dirs(items: Vec<DirSeries>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -1098,7 +1098,7 @@ priv fn j_dirs(items: Vec<DirSeries>) -> str {
 }
 
 priv fn j_tags(items: Vec<TagOut>) -> str {
-    let out = "[".clone()
+    let out = "["
     for i in 0..items.len() {
         if i > 0 {
             out.push(",")
@@ -1110,7 +1110,7 @@ priv fn j_tags(items: Vec<TagOut>) -> str {
 }
 
 pub fn stats_json(s: GitStats) -> str {
-    let out = "{\"git_base_info\":{".clone()
+    let out = "{\"git_base_info\":{"
     out.push("\"project_name\":${jq(s.project_name)},")
     out.push("\"generate_time\":${jq(s.generate_time)},")
     out.push("\"age\":${s.age},")

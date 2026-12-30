@@ -58,7 +58,7 @@ priv fn list_windows() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
                     if port > 0 {
                         let pid: u64 = rcurl.common.parse_u64(parts[4]) ?? 0
                         ports.push(PortInfo {
-                            protocol: "TCP".clone(),
+                            protocol: "TCP",
                             local_address: addr,
                             local_port: port,
                             state: state.clone(),
@@ -74,10 +74,10 @@ priv fn list_windows() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
                     if port > 0 {
                         let pid: u64 = rcurl.common.parse_u64(parts[3]) ?? 0
                         ports.push(PortInfo {
-                            protocol: "UDP".clone(),
+                            protocol: "UDP",
                             local_address: addr,
                             local_port: port,
-                            state: "LISTENING".clone(),
+                            state: "LISTENING",
                             pid: pid.to_u32(),
                         })
                     }
@@ -135,8 +135,8 @@ priv fn list_ss() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
         match split_hostport(parts[4]) {
             .Some((addr, port)) => {
                 if port > 0 {
-                    let proto: str = if netid == "tcp" { "TCP".clone() } else { "UDP".clone() }
-                    let shown_state: str = if netid == "tcp" { "LISTEN".clone() } else { "LISTENING".clone() }
+                    let proto: str = if netid == "tcp" { "TCP" } else { "UDP" }
+                    let shown_state: str = if netid == "tcp" { "LISTEN" } else { "LISTENING" }
                     ports.push(PortInfo {
                         protocol: proto,
                         local_address: addr,
@@ -270,7 +270,7 @@ pub fn display_all(mut info: Vec<PortInfo>) needs { std.sys.Stdio } {
             port.local_address.clone()
         }
         let address_text = "$addr:${port.local_port}"
-        let pid_text: str = if port.pid > 0 { "${port.pid}" } else { "N/A".clone() }
+        let pid_text: str = if port.pid > 0 { "${port.pid}" } else { "N/A" }
         let p = rcurl.common.pad_right(port.protocol, 10)
         let a = rcurl.common.pad_right(address_text, 25)
         let s = rcurl.common.pad_right(port.state, 10)

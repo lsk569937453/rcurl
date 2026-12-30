@@ -31,7 +31,7 @@ pub fn parse_url(url: str) -> Result<FtpUrl, str> {
         end += 1
     }
     let authority: str = rest[0..end].clone()
-    let pathraw: str = if end < rest.len() { rest[end..].clone() } else { "/".clone() }
+    let pathraw: str = if end < rest.len() { rest[end..].clone() } else { "/" }
     // Drop any query or fragment from the path.
     let q: u64 = pathraw.find("?") ?? std.u64.MAX
     let h: u64 = pathraw.find("#") ?? std.u64.MAX
@@ -42,10 +42,10 @@ pub fn parse_url(url: str) -> Result<FtpUrl, str> {
     if pend != std.u64.MAX {
         pathraw = pathraw[0..pend].clone()
     }
-    let path: str = if pathraw.len() == 0 { "/".clone() } else { pathraw }
+    let path: str = if pathraw.len() == 0 { "/" } else { pathraw }
 
     let hostport: str = authority.clone()
-    let user: str = "".clone()
+    let user: str = ""
     let pass: Option<str> = .None
     let at: u64 = authority.find("@") ?? std.u64.MAX
     if at != std.u64.MAX {
@@ -301,8 +301,8 @@ priv fn ftp_session(mut conn: FtpConn, o: rcurl.cli.CliOptions, parts: FtpUrl) -
         return .Err("FTP greeting failed: ${greeting.1}")
     }
 
-    let user: str = "".clone()
-    let pass: str = "".clone()
+    let user: str = ""
+    let pass: str = ""
     match o.authority {
         .Some(auth) => {
             let colon: u64 = auth.find(":") ?? std.u64.MAX
@@ -401,9 +401,9 @@ pub fn run(o: rcurl.cli.CliOptions, url: str) -> u8 needs { std.sys.Host } {
     let scheme = rcurl.common.lower(match o.url {
         .Some(u) => {
             let sep: u64 = u.find("://") ?? std.u64.MAX
-            if sep == std.u64.MAX { "".clone() } else { u[0..sep].clone() }
+            if sep == std.u64.MAX { "" } else { u[0..sep].clone() }
         }
-        .None => "".clone(),
+        .None => "",
     })
     if scheme != "ftp" {
         return rcurl.external.run(o)
@@ -411,7 +411,7 @@ pub fn run(o: rcurl.cli.CliOptions, url: str) -> u8 needs { std.sys.Host } {
     let _ = url
     let target_url: str = match o.url {
         .Some(u) => u.clone(),
-        .None => "".clone(),
+        .None => "",
     }
     let parts = match parse_url(target_url) {
         .Ok(p) => p,

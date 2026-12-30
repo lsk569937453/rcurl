@@ -59,7 +59,7 @@ pub fn command_from_cli(cli: rcurl.cli.CliOptions) -> str {
         .Some(rcurl.cli.QuickCommand.Ns { domain }) => return "rcurl ns $domain",
         .Some(rcurl.cli.QuickCommand.Whois { target }) => return "rcurl w $target",
         .Some(rcurl.cli.QuickCommand.Port { port, kill }) => {
-            let cmd = "rcurl port".clone()
+            let cmd = "rcurl port"
             match port {
                 .Some(p) => {
                     cmd.push(" $p")
@@ -111,7 +111,7 @@ pub fn command_from_cli(cli: rcurl.cli.CliOptions) -> str {
         .None => (),
     }
 
-    let cmd = "rcurl".clone()
+    let cmd = "rcurl"
     match cli.method {
         .Some(m) => cmd.push(" -X $m"),
         .None => (),
@@ -208,7 +208,7 @@ pub fn command_from_cli(cli: rcurl.cli.CliOptions) -> str {
 /// Truncates a command from the middle so the prefix and suffix stay visible.
 pub fn display_command(command: str, max_length: u64) -> str {
     if max_length <= 3 {
-        return "...".clone()
+        return "..."
     }
     let total = std.text.char_count(command)
     if total <= max_length {

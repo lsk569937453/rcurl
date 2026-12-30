@@ -300,7 +300,7 @@ pub fn git_env_entries() -> Vec<str> needs { std.sys.Env } {
     for kv in std.sys.Env.vars() {
         entries.push("${kv.0}=${kv.1}")
     }
-    entries.push("GIT_TERMINAL_PROMPT=0".clone())
+    entries.push("GIT_TERMINAL_PROMPT=0")
     entries
 }
 
@@ -315,10 +315,10 @@ pub fn run_captured_job(job: PullJob) -> PullAttempt needs { std.sys.Process } {
         env: job.env.clone(),
     }
     let cmd = std.sys.command("git")
-    cmd.args.push("-C".clone())
+    cmd.args.push("-C")
     cmd.args.push(owned_job.path.clone())
-    cmd.args.push("pull".clone())
-    cmd.args.push("--no-edit".clone())
+    cmd.args.push("pull")
+    cmd.args.push("--no-edit")
     for a in owned_job.args {
         cmd.args.push(a.clone())
     }
@@ -341,10 +341,10 @@ pub fn run_captured_job(job: PullJob) -> PullAttempt needs { std.sys.Process } {
 /// Runs one serial `git pull` with inherited standard streams.
 priv fn run_inherited(path: str, args: Vec<str>) -> Result<std.sys.Exit, str> needs { std.sys.Process } {
     let cmd = std.sys.command("git")
-    cmd.args.push("-C".clone())
+    cmd.args.push("-C")
     cmd.args.push(path.clone())
-    cmd.args.push("pull".clone())
-    cmd.args.push("--no-edit".clone())
+    cmd.args.push("pull")
+    cmd.args.push("--no-edit")
     for a in args {
         cmd.args.push(a.clone())
     }
@@ -619,7 +619,7 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
             match pull_args(found.upstream_matches, found.remote.clone(), found.branch.clone()) {
                 .None => {
                     rcurl.common.outln("      skipped: not on a branch")
-                    skipped.push(SkippedRepo { path: found.path.clone(), reason: "not on a branch (detached HEAD)".clone() })
+                    skipped.push(SkippedRepo { path: found.path.clone(), reason: "not on a branch (detached HEAD)" })
                 }
                 .Some(args) => {
                     if dry_run {
@@ -683,7 +683,7 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
                     args,
                     env: env_entries.clone(),
                 }),
-                .None => skipped.push(SkippedRepo { path: found.path.clone(), reason: "not on a branch (detached HEAD)".clone() }),
+                .None => skipped.push(SkippedRepo { path: found.path.clone(), reason: "not on a branch (detached HEAD)" }),
             }
         }
         rcurl.common.outln("Pulling ${pending.len()} repositories with ${workers_eff} workers (non-interactive; use -j 1 for interactive prompts)...")

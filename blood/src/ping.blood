@@ -22,19 +22,19 @@ pub fn run(host: str) -> u8 needs { std.sys.Host } {
     for _ in 0..COUNT {
         let args: Vec<str> = []
         if is_windows {
-            args.push("-n".clone())
-            args.push("1".clone())
-            args.push("-w".clone())
-            args.push("1000".clone())
-            args.push("-l".clone())
-            args.push("32".clone())
+            args.push("-n")
+            args.push("1")
+            args.push("-w")
+            args.push("1000")
+            args.push("-l")
+            args.push("32")
         } else {
-            args.push("-c".clone())
-            args.push("1".clone())
-            args.push("-W".clone())
-            args.push("2".clone())
-            args.push("-s".clone())
-            args.push("32".clone())
+            args.push("-c")
+            args.push("1")
+            args.push("-W")
+            args.push("2")
+            args.push("-s")
+            args.push("32")
         }
         args.push(host.clone())
         let timer = std.time.Timer.start()

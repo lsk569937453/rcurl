@@ -19,7 +19,7 @@ priv fn user_has_header(headers: Vec<str>, name: str) -> bool {
 }
 
 priv fn hflag(mut args: Vec<str>, value: str) {
-    args.push("-H".clone())
+    args.push("-H")
     args.push(value.clone())
 }
 
@@ -28,29 +28,29 @@ priv fn hflag(mut args: Vec<str>, value: str) {
 pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
     let url: str = match o.url {
         .Some(u) => u.clone(),
-        .None => "".clone(),
+        .None => "",
     }
     let args: Vec<str> = rcurl.common.strs(["--silent", "--show-error"])
 
-    let method: str = "GET".clone()
+    let method: str = "GET"
     let is_head = o.head
     let has_form = o.form.len() > 0
     let chosen = method
     if o.data is .Some(_) {
-        chosen = "POST".clone()
+        chosen = "POST"
     }
     if o.upload_file is .Some(_) {
-        chosen = "PUT".clone()
+        chosen = "PUT"
     }
     match o.method {
         .Some(m) => chosen = m.clone(),
         .None => (),
     }
     if has_form {
-        chosen = "POST".clone()
+        chosen = "POST"
     }
     if is_head {
-        chosen = "HEAD".clone()
+        chosen = "HEAD"
     }
 
     if !has_form {
@@ -90,7 +90,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
     if !user_has_header(o.headers, "Range") {
         match o.range {
             .Some(r) => {
-                args.push("-r".clone())
+                args.push("-r")
                 args.push(r.clone())
             }
             .None => (),
@@ -99,76 +99,76 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
     if !user_has_header(o.headers, "Authorization") {
         match o.authority {
             .Some(auth) => {
-                args.push("--user".clone())
+                args.push("--user")
                 args.push(auth.clone())
             }
             .None => (),
         }
     }
     for h in o.headers {
-        args.push("-H".clone())
+        args.push("-H")
         args.push(h.clone())
     }
 
     if is_head {
-        args.push("--head".clone())
+        args.push("--head")
     } else {
-        args.push("-X".clone())
+        args.push("-X")
         args.push(chosen)
     }
     if has_form {
         for f in o.form {
-            args.push("--form".clone())
+            args.push("--form")
             args.push(f.clone())
         }
     } else if o.data is .Some(d) {
-        args.push("--data-raw".clone())
+        args.push("--data-raw")
         args.push(d.clone())
     } else if o.upload_file is .Some(f) {
-        args.push("--upload-file".clone())
+        args.push("--upload-file")
         args.push(f.clone())
     }
     if o.insecure {
-        args.push("-k".clone())
+        args.push("-k")
     }
     match o.cert_path {
         .Some(p) => {
-            args.push("--cacert".clone())
+            args.push("--cacert")
             args.push(p.clone())
         }
         .None => (),
     }
     if o.http2_prior_knowledge {
-        args.push("--http2-prior-knowledge".clone())
+        args.push("--http2-prior-knowledge")
     } else if o.http2 {
-        args.push("--http2".clone())
+        args.push("--http2")
     }
     if o.noproxy {
-        args.push("--noproxy".clone())
-        args.push("*".clone())
+        args.push("--noproxy")
+        args.push("*")
     }
     match o.quote {
         .Some(q) => {
-            args.push("--quote".clone())
+            args.push("--quote")
             args.push(q.clone())
         }
         .None => (),
     }
     match o.output {
         .Some(path) => {
-            args.push("--output".clone())
+            args.push("--output")
             args.push(path.clone())
         }
         .None => (),
     }
     if o.verbosity > 0 {
-        args.push("--verbose".clone())
+        args.push("--verbose")
     }
     if o.time {
-        args.push("--write-out".clone())
+        args.push("--write-out")
         args.push(TIME_FORMAT.clone())
     }
-    args.push("--".clone())
+    args.push("--")
     args.push(url)
 
     let cmd = std.sys.command("curl")

@@ -98,7 +98,7 @@ pub fn url_path(url: str) -> str {
     let rest: str = if sep == std.u64.MAX { url } else { url[sep + 3..] }
     let slash: u64 = rest.find("/") ?? std.u64.MAX
     if slash == std.u64.MAX {
-        return "/".clone()
+        return "/"
     }
     let tail = rest[slash..]
     let q: u64 = tail.find("?") ?? std.u64.MAX
@@ -213,24 +213,24 @@ pub fn build_multipart(forms: Vec<str>) -> Result<(Vec<u8>, str), str> needs { s
 
 /// Builds the request described by `o` for `url`.
 pub fn build_request(o: rcurl.cli.CliOptions, url: str) -> Result<http.ClientRequest, str> needs { std.sys.Fs } {
-    let method = "GET".clone()
+    let method = "GET"
     let default_content_type: Option<str> = .None
     if o.data is .Some(_) {
-        method = "POST".clone()
-        default_content_type = .Some("application/x-www-form-urlencoded".clone())
+        method = "POST"
+        default_content_type = .Some("application/x-www-form-urlencoded")
     }
     if o.upload_file is .Some(_) {
-        method = "PUT".clone()
+        method = "PUT"
     }
     match o.method {
         .Some(m) => method = m.clone(),
         .None => (),
     }
     if o.form.len() > 0 {
-        method = "POST".clone()
+        method = "POST"
     }
     if o.head {
-        method = "HEAD".clone()
+        method = "HEAD"
     }
     let m: http.Method = match method_for(method) {
         .Some(v) => v,
@@ -241,25 +241,25 @@ pub fn build_request(o: rcurl.cli.CliOptions, url: str) -> Result<http.ClientReq
 
     let headers: Vec<(str, str)> = []
     match default_content_type {
-        .Some(ct) => headers.push(("Content-Type".clone(), ct)),
+        .Some(ct) => headers.push(("Content-Type", ct)),
         .None => (),
     }
-    headers.push(("Accept".clone(), "*/*".clone()))
+    headers.push(("Accept", "*/*"))
     let ua: str = match o.user_agent {
         .Some(v) => v.clone(),
         .None => "rcurl/${rcurl.cli.VERSION}",
     }
-    headers.push(("User-Agent".clone(), ua))
+    headers.push(("User-Agent", ua))
     match o.cookie {
-        .Some(c) => headers.push(("Cookie".clone(), c.clone())),
+        .Some(c) => headers.push(("Cookie", c.clone())),
         .None => (),
     }
     match o.referer {
-        .Some(r) => headers.push(("Referer".clone(), r.clone())),
+        .Some(r) => headers.push(("Referer", r.clone())),
         .None => (),
     }
     match o.range {
-        .Some(r) => headers.push(("Range".clone(), "bytes=$r")),
+        .Some(r) => headers.push(("Range", "bytes=$r")),
         .None => (),
     }
     match o.authority {
@@ -267,7 +267,7 @@ pub fn build_request(o: rcurl.cli.CliOptions, url: str) -> Result<http.ClientReq
             let colon: u64 = auth.find(":") ?? std.u64.MAX
             let credentials: str = if colon == std.u64.MAX { "$auth:" } else { auth.clone() }
             let encoded = std.enc.base64_str(credentials, std.enc.Base64.Standard)
-            headers.push(("Authorization".clone(), "Basic $encoded"))
+            headers.push(("Authorization", "Basic $encoded"))
         }
         .None => (),
     }
@@ -316,7 +316,7 @@ pub fn build_request(o: rcurl.cli.CliOptions, url: str) -> Result<http.ClientReq
 
 /// Logs the outgoing request for `-v`.
 pub fn log_request(req: http.ClientRequest, o: rcurl.cli.CliOptions) needs { std.sys.Stdio } {
-    let proto: str = "HTTP/1.1".clone()
+    let proto: str = "HTTP/1.1"
     let path = url_path(req.url)
     let text = "> ${http.method_name(req.method)} $path $proto\n"
     let entries: [http.ClientHeader] = req.headers.entries()

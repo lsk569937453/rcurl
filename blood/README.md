@@ -120,5 +120,7 @@ Blood 0.0.26's `http` package and the available system tools constrain a few cor
 - `blood lint blood` reports style warnings/advice (mostly `needless_clone` on string literals and
   a few `silent_catch`), with zero errors.
 
-`blood check`, `blood test blood`, `blood lint blood` and the optimized
+`blood check`, `blood test blood` (21 tests) and the optimized
 `blood build rcurl.main -o blood/dist/rcurl.exe` all succeed on Windows with Blood 0.0.26.
+`blood lint blood` reports 0 errors; style warnings/advice remain and make the lint command exit
+non-zero, so `scripts/build-blood.ps1` continues to the build after reporting the lint exit code.

@@ -186,7 +186,7 @@ priv fn optional_output_value(args: [str], i: u64, inline: Option<str>) -> (Opti
                     return (.Some(nxt.clone()), i + 2)
                 }
             }
-            (.Some("none".clone()), i + 1)
+            (.Some("none"), i + 1)
         }
     }
 }
@@ -657,7 +657,7 @@ priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> C
         if npos > 1 {
             fail CliError { message: "unexpected argument '${pos[1]}' found" }
         }
-        let target: str = if npos == 0 { ".".clone() } else { pos[0].clone() }
+        let target: str = if npos == 0 { "." } else { pos[0].clone() }
         o.quick = .Some(QuickCommand.Disk { target })
         return o
     }
@@ -665,7 +665,7 @@ priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> C
         if npos > 1 {
             fail CliError { message: "unexpected argument '${pos[1]}' found" }
         }
-        let target: str = if npos == 0 { ".".clone() } else { pos[0].clone() }
+        let target: str = if npos == 0 { "." } else { pos[0].clone() }
         o.quick = .Some(QuickCommand.Count { target })
         return o
     }
@@ -673,7 +673,7 @@ priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> C
         if npos > 1 {
             fail CliError { message: "unexpected argument '${pos[1]}' found" }
         }
-        let target: str = if npos == 0 { ".".clone() } else { pos[0].clone() }
+        let target: str = if npos == 0 { "." } else { pos[0].clone() }
         o.quick = .Some(QuickCommand.Git { target })
         return o
     }
@@ -747,7 +747,7 @@ priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> C
         if npos > 1 {
             fail CliError { message: "unexpected argument '${pos[1]}' found" }
         }
-        let target: str = if npos == 0 { ".".clone() } else { pos[0].clone() }
+        let target: str = if npos == 0 { "." } else { pos[0].clone() }
         o.quick = .Some(QuickCommand.Clean { target, yes })
         return o
     }
@@ -758,7 +758,7 @@ priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> C
         if npos > 2 {
             fail CliError { message: "unexpected argument '${pos[2]}' found" }
         }
-        let target: str = if npos == 1 { ".".clone() } else { pos[1].clone() }
+        let target: str = if npos == 1 { "." } else { pos[1].clone() }
         let jobs64: u64 = jobs_opt ?? DEFAULT_PULL_JOBS.to_u64()
         if jobs64 == 0 || jobs64 > 65535 {
             fail CliError { message: "invalid value '$jobs64' for '--jobs <JOBS>': $jobs64 is not in 1..=65535" }

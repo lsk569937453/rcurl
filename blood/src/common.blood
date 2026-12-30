@@ -398,7 +398,7 @@ pub fn temp_dir() -> str needs { std.sys.Env } {
         .Some(v) => if v.len() > 0 { return v },
         .None => (),
     }
-    ".".clone()
+    "."
 }
 
 /// Escapes text for embedding inside JSON double quotes.

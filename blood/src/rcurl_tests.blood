@@ -247,7 +247,7 @@ test "pull classification and arguments" {
     assert rcurl.pullcmd.effective_workers(1, 10) == 1
     assert rcurl.pullcmd.effective_workers(4, 0) == 1
     assert rcurl.pullcmd.exit_text(.Code { code: 1 }) == "exit code 1"
-    assert rcurl.pullcmd.manual_command("a b", ["upstream".clone(), "dev".clone()]) == "git -C \"a b\" pull --no-edit upstream dev"
+    assert rcurl.pullcmd.manual_command("a b", ["upstream", "dev"]) == "git -C \"a b\" pull --no-edit upstream dev"
     assert rcurl.pullcmd.captured_output_text("Already up to date.", "warning") == "Already up to date.\nwarning"
     assert rcurl.pullcmd.captured_output_text("line\n", "error") == "line\nerror"
     assert rcurl.pullcmd.captured_output_text("", "only stderr") == "only stderr"
@@ -266,8 +266,8 @@ test "interactive history filtering is case-insensitive AND" {
 }
 
 test "git statistics helpers" {
-    assert rcurl.gitstats.contains_str_list(["a".clone(), "b".clone()], "b")
-    assert !rcurl.gitstats.contains_str_list(["a".clone(), "b".clone()], "c")
+    assert rcurl.gitstats.contains_str_list(["a", "b"], "b")
+    assert !rcurl.gitstats.contains_str_list(["a", "b"], "c")
 }
 
 test "cli missing arguments and unknown flags fail" {

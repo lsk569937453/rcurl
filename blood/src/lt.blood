@@ -50,7 +50,7 @@ priv fn send_once(template: http.ClientRequest) -> Result<ResponseStat, str> nee
         }
         .Err(message) => {
             let msg: str = if message.contains("timed out") {
-                "Request timeout".clone()
+                "Request timeout"
             } else {
                 message
             }
