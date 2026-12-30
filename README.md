@@ -8,11 +8,11 @@
 
 | Path | Contents |
 |---|---|
-| `workspace.blood` | Workspace root: the `rcurl` app package plus vendored first-party packages |
+| `workspace.blood` | Workspace root (`rcurl` package plus cross-package grants) |
 | `package.blood` | The `rcurl` package manifest (`entry: rcurl.main`, deps and FFI/caps) |
+| `package.lock` | Pins the first-party Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.27 |
 | `src/` | Source code (namespace `rcurl.*`), grouped by module (see the tree below) |
 | `tests/` | Unit tests (`*_tests.blood`, namespace `rcurl.tests`), kept out of `src/` |
-| `vendor/` | Pinned copies of the Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.27 |
 | `scripts/build-blood.ps1` | Check + test + lint + build helper |
 | `tools/*_server.py` | Local HTTP / telnet / FTP servers used to verify the commands by hand |
 
@@ -50,6 +50,7 @@ The workspace needs Blood 0.0.27 and Clang 16+ (for example the SDK installs und
 
 ```powershell
 $env:PATH = "D:\sdk\llvm-23.1.7\bin;D:\sdk\blood\bin;$env:PATH"
+blood pkg fetch   # first run only: fetch locked packages into Blood's package cache
 blood check
 blood test .
 blood lint .
