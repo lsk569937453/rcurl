@@ -252,14 +252,321 @@ priv fn dirs_of(path: str) -> Vec<str> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Fast object access: load small packfiles into memory and cache decoded objects
+// ---------------------------------------------------------------------------
+
+/// Packs smaller than this are loaded into memory once; object reads then avoid per-object
+/// file opens/reads. Larger repositories fall back to the disk-backed store.
+priv const MAX_MEM_PACKS_BYTES: u64 = 268_435_456u64
+priv const BLOB_CACHE_BYTES: u64 = 32_000_000u64
+priv const TREE_CACHE_ENTRIES: u64 = 2048u64
+
+struct FastPack {
+    idx: Vec<u8>,
+    pack: Vec<u8>,
+}
+
+struct FastStore {
+    fmt: git.ObjectFormat,
+    packs: git.pack.Set,
+    base: git.object.Store,
+    use_mem: bool,
+    blobs: std.Map<git.Oid, Vec<u8>>,
+    blob_bytes: u64,
+    trees: std.Map<git.Oid, git.object.Tree>,
+}
+
+priv fn load_pack_files(repo: git.Repo) -> Option<Vec<FastPack>> needs { std.sys.Fs } {
+    let packs_dir: str = repo.packs_dir()
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(packs_dir) catch { _ => return .None }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let total: u64 = 0u64
+    let out: Vec<FastPack> = []
+    for de in entries {
+        if !(de.kind is std.sys.FileKind.File) { continue }
+        if !std.text.ends_with(de.name, ".idx") { continue }
+        let stem: str = de.name[0u64..de.name.len() - 4u64].clone()
+        let idx_path: str = std.path.join_in(flavor, packs_dir, de.name)
+        let pack_path: str = std.path.join_in(flavor, packs_dir, "${stem}.pack")
+        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(pack_path)?) } catch { std.sys.IoError { .. } => .None }
+        let pack_st = match st {
+            .Some(s) => s,
+            .None => continue,
+        }
+        if !(pack_st.kind is std.sys.FileKind.File) { continue }
+        total += pack_st.len
+        if total > MAX_MEM_PACKS_BYTES { return .None }
+        let idx_bytes: Vec<u8> = std.sys.Fs.read(idx_path) catch { _ => return .None }
+        let pack_bytes: Vec<u8> = std.sys.Fs.read(pack_path) catch { _ => return .None }
+        out.push(FastPack { idx: idx_bytes, pack: pack_bytes })
+    }
+    .Some(out)
+}
+
+priv fn fast_store_open(repo: git.Repo) -> Result<FastStore, str> needs { std.sys.Fs } {
+    let fmt: git.ObjectFormat = repo.object_format() catch { _ => return .Err("cannot open object store") }
+    let base: git.object.Store = git.object.Store.open(repo) catch { _ => return .Err("cannot open object store") }
+    match load_pack_files(repo) {
+        .Some(pack_files) => {
+            let ps: git.pack.Set = git.pack.Set.empty(fmt)
+            let ok = true
+            for fp in pack_files {
+                git.pack.Set.add_memory(mut ps, fp.idx.view_of(), fp.pack.view_of()) catch {
+                    _ => {
+                        ok = false
+                        break
+                    },
+                }
+            }
+            if ok {
+                return .Ok(FastStore {
+                    fmt: fmt,
+                    packs: ps,
+                    base: base,
+                    use_mem: true,
+                    blobs: std.Map.new(),
+                    blob_bytes: 0u64,
+                    trees: std.Map.new(),
+                })
+            }
+        },
+        .None => (),
+    }
+    .Ok(FastStore {
+        fmt: fmt,
+        packs: git.pack.Set.empty(fmt),
+        base: base,
+        use_mem: false,
+        blobs: std.Map.new(),
+        blob_bytes: 0u64,
+        trees: std.Map.new(),
+    })
+}
+
+priv fn fast_read_object(mut fs: FastStore, oid: git.Oid) -> Result<git.object.Object, str> needs { std.sys.Fs } {
+    if fs.use_mem {
+        if git.pack.Set.locate(fs.packs, oid) is .Some(_) {
+            let obj: git.object.Object = git.pack.Set.read(mut fs.packs, oid) catch { _ => return .Err("failed to read object") }
+            return .Ok(obj)
+        }
+    }
+    let obj: git.object.Object = fs.base.read(oid) catch { _ => return .Err("failed to read object") }
+    .Ok(obj)
+}
+
+priv fn fast_read_blob(mut fs: FastStore, oid: git.Oid) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    if BLOB_CACHE_BYTES > 0u64 {
+        match fs.blobs.get_cloned(oid) {
+            .Some(data) => return .Ok(data),
+            .None => (),
+        }
+    }
+    let obj: git.object.Object = fast_read_object(mut fs, oid)?
+    if !(obj.kind is git.ObjectKind.Blob) { return .Err("failed to read blob") }
+    if BLOB_CACHE_BYTES > 0u64 && obj.data.len() <= BLOB_CACHE_BYTES / 4u64 {
+        if fs.blob_bytes + obj.data.len() > BLOB_CACHE_BYTES || fs.blobs.len() >= 2048u64 {
+            fs.blobs = std.Map.new()
+            fs.blob_bytes = 0u64
+        }
+        fs.blob_bytes += obj.data.len()
+        fs.blobs.insert(oid, obj.data.clone())
+    }
+    .Ok(obj.data)
+}
+
+priv fn fast_read_tree(mut fs: FastStore, oid: git.Oid) -> Result<git.object.Tree, str> needs { std.sys.Fs } {
+    if TREE_CACHE_ENTRIES > 0u64 {
+        match fs.trees.get_cloned(oid) {
+            .Some(t) => return .Ok(t),
+            .None => (),
+        }
+    }
+    let obj: git.object.Object = fast_read_object(mut fs, oid)?
+    if !(obj.kind is git.ObjectKind.Tree) { return .Err("git diff failed") }
+    let tree: git.object.Tree = git.object.parse_tree(fs.fmt, obj.data.view_of()) catch { _ => return .Err("git diff failed") }
+    if TREE_CACHE_ENTRIES > 0u64 {
+        if fs.trees.len() >= TREE_CACHE_ENTRIES {
+            fs.trees = std.Map.new()
+        }
+        fs.trees.insert(oid, tree.clone())
+    }
+    .Ok(tree)
+}
+
+/// Git's canonical tree entry ordering: directories compare as if suffixed with '/'.
+priv fn cmp_tree_entry_names(a_name: str, a_dir: bool, b_name: str, b_dir: bool) -> std.Ordering {
+    let na: u64 = a_name.len()
+    let nb: u64 = b_name.len()
+    let m: u64 = if na < nb { na } else { nb }
+    for i in 0u64..m {
+        let ca: u8 = a_name.byte(i)
+        let cb: u8 = b_name.byte(i)
+        if ca < cb { return .Less }
+        if ca > cb { return .Greater }
+    }
+    if na == nb {
+        if a_dir == b_dir { return .Equal }
+        return if a_dir { .Greater } else { .Less }
+    }
+    if na < nb {
+        let ca: u8 = if a_dir { '/' } else { 0u8 }
+        let cb: u8 = b_name.byte(na)
+        if ca < cb { .Less } else if ca > cb { .Greater } else { .Less }
+    } else {
+        let ca: u8 = a_name.byte(nb)
+        let cb: u8 = if b_dir { '/' } else { 0u8 }
+        if ca < cb { .Less } else if ca > cb { .Greater } else { .Greater }
+    }
+}
+
+priv fn emit_whole_tree_fast(
+    mut fs: FastStore,
+    tree_oid: git.Oid,
+    base: str,
+    added: bool,
+    depth: u64,
+    mut out: Vec<git.diff.FileDiff>,
+) -> Result<(), str> needs { std.sys.Fs } {
+    if depth > 128u64 { return .Err("git diff failed") }
+    let tree: git.object.Tree = fast_read_tree(mut fs, tree_oid)?
+    for e in tree.entries {
+        let p: str = if base.len() == 0u64 { e.name.clone() } else { "${base}/${e.name}" }
+        if e.is_dir() {
+            emit_whole_tree_fast(mut fs, e.oid, p, added, depth + 1u64, mut out)?
+        } else if added {
+            out.push(git.diff.FileDiff {
+                path: p, kind: .Added, old_mode: 0u32, new_mode: e.mode,
+                old_oid: .None, new_oid: .Some(e.oid),
+            })
+        } else {
+            out.push(git.diff.FileDiff {
+                path: p, kind: .Deleted, old_mode: e.mode, new_mode: 0u32,
+                old_oid: .Some(e.oid), new_oid: .None,
+            })
+        }
+    }
+    .Ok(())
+}
+
+priv fn emit_side_entry_fast(
+    mut fs: FastStore,
+    base: str,
+    name: str,
+    mode: u32,
+    oid: git.Oid,
+    added: bool,
+    depth: u64,
+    mut out: Vec<git.diff.FileDiff>,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let p: str = if base.len() == 0u64 { name.clone() } else { "${base}/${name}" }
+    if (mode & 0xF000u32) == 0x4000u32 {
+        emit_whole_tree_fast(mut fs, oid, p, added, depth + 1u64, mut out)
+    } else {
+        if added {
+            out.push(git.diff.FileDiff {
+                path: p, kind: .Added, old_mode: 0u32, new_mode: mode,
+                old_oid: .None, new_oid: .Some(oid),
+            })
+        } else {
+            out.push(git.diff.FileDiff {
+                path: p, kind: .Deleted, old_mode: mode, new_mode: 0u32,
+                old_oid: .Some(oid), new_oid: .None,
+            })
+        }
+        .Ok(())
+    }
+}
+
+/// Tree diff equivalent to `git.diff.diff_trees` (empty prefix), over the fast store.
+priv fn diff_trees_fast(
+    mut fs: FastStore,
+    old_oid: git.Oid,
+    new_oid: git.Oid,
+    base: str,
+    depth: u64,
+    mut out: Vec<git.diff.FileDiff>,
+) -> Result<(), str> needs { std.sys.Fs } {
+    if old_oid == new_oid { return .Ok(()) }
+    if depth > 128u64 { return .Err("git diff failed") }
+    let a: git.object.Tree = fast_read_tree(mut fs, old_oid)?
+    let b: git.object.Tree = fast_read_tree(mut fs, new_oid)?
+    let i: u64 = 0u64
+    let j: u64 = 0u64
+    let na: u64 = a.entries.len()
+    let nb: u64 = b.entries.len()
+    while i < na || j < nb {
+        if i < na && j < nb {
+            let ea: git.object.TreeEntry = git.object.TreeEntry { mode: a.entries[i].mode, name: a.entries[i].name.clone(), oid: a.entries[i].oid }
+            let eb: git.object.TreeEntry = git.object.TreeEntry { mode: b.entries[j].mode, name: b.entries[j].name.clone(), oid: b.entries[j].oid }
+            if ea.name == eb.name {
+                let p: str = if base.len() == 0u64 { ea.name.clone() } else { "${base}/${ea.name}" }
+                if ea.is_dir() && eb.is_dir() {
+                    if ea.oid != eb.oid {
+                        diff_trees_fast(mut fs, ea.oid, eb.oid, p, depth + 1u64, mut out)?
+                    }
+                } else if ea.is_dir() && !eb.is_dir() {
+                    emit_whole_tree_fast(mut fs, ea.oid, p.clone(), false, depth + 1u64, mut out)?
+                    out.push(git.diff.FileDiff {
+                        path: p, kind: .Added, old_mode: 0u32, new_mode: eb.mode,
+                        old_oid: .None, new_oid: .Some(eb.oid),
+                    })
+                } else if !ea.is_dir() && eb.is_dir() {
+                    out.push(git.diff.FileDiff {
+                        path: p.clone(), kind: .Deleted, old_mode: ea.mode, new_mode: 0u32,
+                        old_oid: .Some(ea.oid), new_oid: .None,
+                    })
+                    emit_whole_tree_fast(mut fs, eb.oid, p, true, depth + 1u64, mut out)?
+                } else if ea.oid != eb.oid || ea.mode != eb.mode {
+                    let kind: git.diff.DeltaKind = if (ea.mode & 0xF000u32) != (eb.mode & 0xF000u32) {
+                        .TypeChanged
+                    } else {
+                        .Modified
+                    }
+                    out.push(git.diff.FileDiff {
+                        path: p, kind: kind, old_mode: ea.mode, new_mode: eb.mode,
+                        old_oid: .Some(ea.oid), new_oid: .Some(eb.oid),
+                    })
+                }
+                i += 1u64
+                j += 1u64
+                continue
+            }
+            match cmp_tree_entry_names(ea.name, ea.is_dir(), eb.name, eb.is_dir()) {
+                .Less => {
+                    emit_side_entry_fast(mut fs, base, ea.name, ea.mode, ea.oid, false, depth, mut out)?
+                    i += 1u64
+                },
+                .Greater | .Equal => {
+                    emit_side_entry_fast(mut fs, base, eb.name, eb.mode, eb.oid, true, depth, mut out)?
+                    j += 1u64
+                },
+            }
+        } else if i < na {
+            let ea: git.object.TreeEntry = git.object.TreeEntry { mode: a.entries[i].mode, name: a.entries[i].name.clone(), oid: a.entries[i].oid }
+            emit_side_entry_fast(mut fs, base, ea.name, ea.mode, ea.oid, false, depth, mut out)?
+            i += 1u64
+        } else {
+            let eb: git.object.TreeEntry = git.object.TreeEntry { mode: b.entries[j].mode, name: b.entries[j].name.clone(), oid: b.entries[j].oid }
+            emit_side_entry_fast(mut fs, base, eb.name, eb.mode, eb.oid, true, depth, mut out)?
+            j += 1u64
+        }
+    }
+    .Ok(())
+}
+
 /// Per-file added/deleted line counts between two snapshots (Git `--numstat` semantics).
 priv fn diff_stats(
-    mut store: git.object.Store,
+    mut fs: FastStore,
     old_tree: Option<git.Oid>,
     new_tree: git.Oid,
 ) -> Result<(i64, i64, Vec<(str, i64, i64)>), str> needs { std.sys.Fs } {
-    let new_opt: Option<git.Oid> = .Some(new_tree)
-    let diffs = git.diff.diff_trees(mut store, old_tree, new_opt, git.diff.TreeDiffOptions.default()) catch { _ => return .Err("git diff failed") }
+    let diffs: Vec<git.diff.FileDiff> = []
+    match old_tree {
+        .Some(a) => diff_trees_fast(mut fs, a, new_tree, "", 0u64, mut diffs)?,
+        .None => emit_whole_tree_fast(mut fs, new_tree, "", true, 0u64, mut diffs)?,
+    }
+    diffs.sort_by { x, y => x.path.cmp(y.path) }
     let total_added: i64 = 0
     let total_deleted: i64 = 0
     let files: Vec<(str, i64, i64)> = []
@@ -270,7 +577,7 @@ priv fn diff_stats(
             .Added => {
                 match fd.new_oid {
                     .Some(no) => {
-                        let data: Vec<u8> = store.read_blob(no) catch { _ => return .Err("failed to read blob") }
+                        let data: Vec<u8> = fast_read_blob(mut fs, no)?
                         if !is_binary_data(data.view_of()) {
                             a = blob_num_lines(data.view_of())
                         }
@@ -281,7 +588,7 @@ priv fn diff_stats(
             .Deleted => {
                 match fd.old_oid {
                     .Some(oo) => {
-                        let data: Vec<u8> = store.read_blob(oo) catch { _ => return .Err("failed to read blob") }
+                        let data: Vec<u8> = fast_read_blob(mut fs, oo)?
                         if !is_binary_data(data.view_of()) {
                             d = blob_num_lines(data.view_of())
                         }
@@ -292,8 +599,8 @@ priv fn diff_stats(
             .Modified => {
                 match (fd.old_oid, fd.new_oid) {
                     (.Some(oo), .Some(no)) => {
-                        let ob: Vec<u8> = store.read_blob(oo) catch { _ => return .Err("failed to read blob") }
-                        let nb: Vec<u8> = store.read_blob(no) catch { _ => return .Err("failed to read blob") }
+                        let ob: Vec<u8> = fast_read_blob(mut fs, oo)?
+                        let nb: Vec<u8> = fast_read_blob(mut fs, no)?
                         let bd = git.diff.diff_blobs(ob.view_of(), nb.view_of(), 0)
                         if !bd.is_binary {
                             a = bd.stats.added.to_i64()
@@ -306,7 +613,7 @@ priv fn diff_stats(
             .TypeChanged => {
                 match fd.old_oid {
                     .Some(oo) => {
-                        let data: Vec<u8> = store.read_blob(oo) catch { _ => return .Err("failed to read blob") }
+                        let data: Vec<u8> = fast_read_blob(mut fs, oo)?
                         if !is_binary_data(data.view_of()) {
                             d = blob_num_lines(data.view_of())
                         }
@@ -315,7 +622,7 @@ priv fn diff_stats(
                 }
                 match fd.new_oid {
                     .Some(no) => {
-                        let data: Vec<u8> = store.read_blob(no) catch { _ => return .Err("failed to read blob") }
+                        let data: Vec<u8> = fast_read_blob(mut fs, no)?
                         if !is_binary_data(data.view_of()) {
                             a = blob_num_lines(data.view_of())
                         }
@@ -331,8 +638,47 @@ priv fn diff_stats(
     .Ok((total_added, total_deleted, files))
 }
 
-priv fn collect_commits(repo: git.Repo, mut store: git.object.Store, head: git.Oid) -> Result<Vec<CommitRec>, str> needs { std.sys.Fs } {
-    let _ = repo
+/// One commit's diff inputs, prepared serially before parallel worker chunks.
+struct CommitJob {
+    hash: str,
+    author: str,
+    secs: i64,
+    new_tree: git.Oid,
+    old_tree: Option<git.Oid>,
+    mainline: bool,
+}
+
+priv fn CommitJob.clone_job(j: CommitJob) -> CommitJob {
+    CommitJob {
+        hash: j.hash.clone(),
+        author: j.author.clone(),
+        secs: j.secs,
+        new_tree: j.new_tree,
+        old_tree: j.old_tree,
+        mainline: j.mainline,
+    }
+}
+
+priv fn run_commit_chunk(target: str, jobs: Vec<CommitJob>) -> Result<Vec<CommitRec>, str> needs { std.sys.Fs } {
+    let repo: git.Repo = git.open(target) catch { _ => return .Err("not a git repository") }
+    let fs: FastStore = fast_store_open(repo)?
+    let out: Vec<CommitRec> = []
+    for job in jobs {
+        let stats = diff_stats(mut fs, job.old_tree, job.new_tree)?
+        out.push(CommitRec {
+            hash: job.hash.clone(),
+            author: job.author.clone(),
+            secs: job.secs,
+            added: stats.0,
+            deleted: stats.1,
+            mainline: job.mainline,
+            files: stats.2,
+        })
+    }
+    .Ok(out)
+}
+
+priv fn collect_commits(target: str, repo: git.Repo, mut store: git.object.Store, head: git.Oid) -> Result<Vec<CommitRec>, str> needs { std.sys.Fs, std.tasks.Tasks } {
     let mainline_set: std.Map<str, bool> = std.Map.new()
     let mwalk = git.rev.Walk.new(git.rev.WalkOptions { first_parent: true })
     mwalk.push(head)
@@ -343,28 +689,81 @@ priv fn collect_commits(repo: git.Repo, mut store: git.object.Store, head: git.O
     let walk = git.rev.Walk.new(git.rev.WalkOptions {})
     walk.push(head)
     let entries: Vec<git.rev.Entry> = walk.walk(mut store) catch { _ => return .Err("empty repository: no commits on HEAD") }
-    let commits: Vec<CommitRec> = []
+    let tree_by_hex: std.Map<str, git.Oid> = std.Map.new()
+    for ent in entries {
+        tree_by_hex.insert(ent.oid.to_hex(), ent.commit.tree)
+    }
+    let jobs: Vec<CommitJob> = []
     for ent in entries {
         let hash: str = ent.oid.to_hex()
-        let author: str = ent.commit.author.name.clone()
-        let secs: i64 = ent.commit.committer.timestamp
-        let new_tree: git.Oid = ent.commit.tree
         let old_tree: Option<git.Oid> = .None
         if ent.commit.parents.len() > 0 {
             let parent_oid: git.Oid = ent.commit.parents[0]
-            let parent = store.read_commit(parent_oid) catch { _ => return .Err("failed to read parent commit") }
-            old_tree = .Some(parent.tree)
+            match tree_by_hex.get_cloned(parent_oid.to_hex()) {
+                .Some(pt) => old_tree = .Some(pt),
+                .None => {
+                    let parent = store.read_commit(parent_oid) catch { _ => return .Err("failed to read parent commit") }
+                    old_tree = .Some(parent.tree)
+                },
+            }
         }
-        let stats = diff_stats(mut store, old_tree, new_tree)?
-        commits.push(CommitRec {
+        jobs.push(CommitJob {
             hash: hash.clone(),
-            author,
-            secs,
-            added: stats.0,
-            deleted: stats.1,
+            author: ent.commit.author.name.clone(),
+            secs: ent.commit.committer.timestamp,
+            new_tree: ent.commit.tree,
+            old_tree: old_tree,
             mainline: mainline_set.contains(hash.clone()),
-            files: stats.2,
         })
+    }
+    let total: u64 = jobs.len()
+    let width: u64 = std.tasks.Tasks.width()
+    let commits: Vec<CommitRec> = []
+    if width <= 1u64 || total < 32u64 {
+        // Serial path: decode packfiles once and reuse caches for the whole history.
+        let fs: FastStore = fast_store_open(repo)?
+        let k: u64 = 0u64
+        while k < total {
+            let job = jobs[k]
+            let stats = diff_stats(mut fs, job.old_tree, job.new_tree)?
+            commits.push(CommitRec {
+                hash: job.hash.clone(),
+                author: job.author.clone(),
+                secs: job.secs,
+                added: stats.0,
+                deleted: stats.1,
+                mainline: job.mainline,
+                files: stats.2,
+            })
+            k += 1u64
+        }
+    } else {
+        let workers: u64 = if width > 8u64 { 8u64 } else { width }
+        let chunk_size: u64 = (total + workers - 1u64) / workers
+        let chunks: Vec<Vec<CommitJob>> = []
+        let idx: u64 = 0u64
+        while idx < total {
+            let end: u64 = if idx + chunk_size < total { idx + chunk_size } else { total }
+            let group: Vec<CommitJob> = []
+            let k = idx
+            while k < end {
+                group.push(jobs[k].clone_job())
+                k += 1u64
+            }
+            chunks.push(group)
+            idx = end
+        }
+        let results: Vec<Result<Vec<CommitRec>, str>> = std.tasks.par_map(chunks, { chunk => run_commit_chunk(target, chunk) })
+        for res in results {
+            match res {
+                .Ok(part) => {
+                    for c in part {
+                        commits.push(c.clone())
+                    }
+                },
+                .Err(message) => return .Err(message.clone()),
+            }
+        }
     }
     // The walk is newest-first; callers and the LOC series expect oldest-first.
     commits.reverse()
@@ -631,7 +1030,7 @@ priv fn count_index_files(root: str) -> i64 needs { std.sys.Fs } {
     files.len().to_i64()
 }
 
-priv fn analyze(repo: git.Repo, _target: str) -> Result<GitStats, str> needs { std.sys.Host } {
+priv fn analyze(repo: git.Repo, target: str) -> Result<GitStats, str> needs { std.sys.Host, std.tasks.Tasks } {
     let root: str = if repo.root.len() > 0 { repo.root.clone() } else { repo.git_dir.clone() }
     let store = git.object.Store.open(repo) catch { _ => return .Err("cannot open object store") }
     let head: git.Oid = git.rev.rev_parse(repo, mut store, "HEAD") catch { _ => return .Err("empty repository: no commits on HEAD") }
@@ -639,7 +1038,7 @@ priv fn analyze(repo: git.Repo, _target: str) -> Result<GitStats, str> needs { s
     let head_tree: git.Oid = head_commit.tree
     let t_commits = std.time.Timer.start()
     rcurl.common.outln("Collecting commits...")
-    let commits = collect_commits(repo, mut store, head)?
+    let commits = collect_commits(target, repo, mut store, head)?
     if commits.len() == 0 {
         return .Err("empty repository: no commits on HEAD")
     }
@@ -924,7 +1323,7 @@ priv fn analyze(repo: git.Repo, _target: str) -> Result<GitStats, str> needs { s
 }
 
 /// Collects the statistics for `target`, writes the HTML report and prints the summary.
-pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host } {
+pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
     let start = std.time.Timer.start()
     match (try std.sys.Fs.stat(target)) {
         .Ok(_) => (),
