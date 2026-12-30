@@ -6,6 +6,86 @@ pub enum UiMsg {
     Noop
 }
 
+/// Non-null Win32 handle crossing [[WinConsoleInputSys]] as LLVM `ptr`, matching
+/// `std.rt.WinKernelSys.get_std_handle` (`declare ptr @GetStdHandle(i32)`).
+@derive(Copy)
+@repr(transparent)
+pub struct WinStdHandle {
+    priv addr: u64,
+}
+
+/// Contiguous 32-record `INPUT_RECORD` batch for `WriteConsoleInputW`.
+@derive(Copy)
+@repr(C)
+pub struct WinConsoleInputBatch {
+    pub items: [std.sys.WinInputRecord; 32],
+}
+
+/// Windows console-input injection (`kernel32.dll`). On non-Windows targets the ops are pruned.
+pub extern service WinConsoleInputSys {
+    @target(os: "windows")
+    fn win_get_std_handle(std_handle: i32) -> Option<WinStdHandle> = "GetStdHandle";
+    @target(os: "windows")
+    fn win_write_console_input_w(handle: u64, mut buf: WinConsoleInputBatch, len: u32, mut written: u32) -> i32 = "WriteConsoleInputW";
+}
+
+priv const WIN_STD_INPUT_HANDLE: i32 = -10
+priv const WIN_INVALID_HANDLE: u64 = std.u64.MAX
+
+priv fn win_std_handle_raw(opt: Option<WinStdHandle>) -> u64 {
+    match opt {
+        .Some(value) => value.addr,
+        .None => 0,
+    }
+}
+
+priv fn win_input_record_zero() -> std.sys.WinInputRecord {
+    std.sys.WinInputRecord { event_type: 0u16, pad: 0u16, d0: 0u32, d1: 0u32, d2: 0u32, d3: 0u32 }
+}
+
+/// Builds a synthetic `KEY_EVENT` record for one UTF-16 code unit.
+priv fn win_key_record(down_flag: u32, ch: u16) -> std.sys.WinInputRecord {
+    std.sys.WinInputRecord {
+        event_type: std.sys.WIN_KEY_EVENT,
+        pad: 0u16,
+        d0: down_flag,
+        d1: 1u32,
+        d2: ch.to_u32() << 16u32,
+        d3: 0u32,
+    }
+}
+
+/// Injects `command` into the console input buffer as paired key-down/key-up events so the
+/// parent shell (PowerShell/PSReadLine or cmd) reads it as typed input at the prompt, letting
+/// the user edit or run it. Returns `false` on non-Windows targets or when injection fails.
+pub fn inject_console_command(command: str) -> bool needs { WinConsoleInputSys } {
+    if std.os.target() != .Windows {
+        return false
+    }
+    let handle = win_std_handle_raw(WinConsoleInputSys.win_get_std_handle(WIN_STD_INPUT_HANDLE))
+    if handle == 0u64 || handle == WIN_INVALID_HANDLE {
+        return false
+    }
+    let units = std.utf16.utf8_to_utf16(command)
+    let batch = WinConsoleInputBatch { items: [win_input_record_zero(); 32] }
+    let at: u64 = 0
+    while at < units.len() {
+        let chunk = if units.len() - at > 16u64 { 16u64 } else { units.len() - at }
+        for i in 0u64..chunk {
+            let ch = units[at + i]
+            batch.items[i * 2] = win_key_record(1u32, ch)
+            batch.items[i * 2 + 1] = win_key_record(0u32, ch)
+        }
+        let want = (chunk * 2u64).to_u32()
+        let wrote: u32 = 0
+        if WinConsoleInputSys.win_write_console_input_w(handle, mut batch, want, mut wrote) == 0i32 || wrote != want {
+            return false
+        }
+        at += chunk
+    }
+    true
+}
+
 pub struct HistoryUi {
     pub entries: Vec<str>,
     pub query: str,
@@ -266,6 +346,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs {
     std.os.ExitCleanup,
     terminal.HostSys,
     terminal.TermWakeCtlSys,
+    WinConsoleInputSys,
 } {
     let _ = o
     let entries = rcurl.history.load_entries()
@@ -314,7 +395,9 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs {
         return 1
     }
     if state.confirmed && state.chosen.len() > 0 {
-        rcurl.common.outln(state.chosen)
+        if !inject_console_command(state.chosen.clone()) {
+            rcurl.common.outln(state.chosen)
+        }
     }
     0
 }

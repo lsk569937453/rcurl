@@ -88,8 +88,9 @@ formats are ported from the Rust implementation:
 - **Interactive mode** – full-screen history picker built with the Blood `tui` package
   (title/search/list/footer, multi-term case-insensitive filtering, j/k/arrows/Home/End, `/`
   search, Ctrl+U clear, Enter confirm, q/Esc exit, Ctrl+C cancel). When standard input is not a
-  terminal it falls back to a numbered list. The confirmed command is printed so it can be
-  edited/run in the shell (the Rust version injects it into the Windows console input buffer).
+  terminal it falls back to a numbered list. On Windows the confirmed command is injected into
+  the console input buffer as key events so the shell (PowerShell/PSReadLine or cmd) echoes it
+  at the prompt for editing/execution; elsewhere (or if injection fails) it is printed instead.
 - **ping / disk / count / clean / whois / ns / port / lt / git / pull / telnet / ftp** –
   all quick commands and aliases (`p`, `d`, `c`, `g`, `t`, `w`, `l`, `cl`, `pl`).
 - **`lt`** – request-count and duration modes, concurrent workers (one task per worker via
@@ -165,8 +166,9 @@ vendored packages and `std.sys`. Remaining differences:
 - **`port`** is only available on Linux (read from `/proc`); on Windows it prints an error
   explaining that listing is unavailable in the pure-Blood build. The `--kill` path uses
   `std.sys.Process.kill`.
-- On Windows the interactive picker prints the chosen command instead of injecting console input
-  events.
+- On Windows the interactive picker injects the chosen command into the console input buffer
+  (`WriteConsoleInputW`) instead of spawning or executing anything; it falls back to printing
+  when injection is unavailable.
 - `blood lint .` reports style warnings/advice (mostly `needless_clone` on string literals and
   a few `silent_catch`), with zero errors.
 

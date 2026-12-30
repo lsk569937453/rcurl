@@ -2,7 +2,9 @@ Package {
     name: "rcurl"
     version: "0.0.36"
     entry: "rcurl.main"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["GetStdHandle", "WriteConsoleInputW"]
+    }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }

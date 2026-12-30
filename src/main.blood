@@ -11,6 +11,7 @@ pub fn main() -> u8 {
         http.DnsLookup,
         tls.Unaudited,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        rcurl.interactive.WinConsoleInputSys,
     } {
         let args = std.os.args()
         let parsed = rcurl.cli.parse(args) catch { e => {
