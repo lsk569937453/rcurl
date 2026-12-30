@@ -1,5 +1,6 @@
 namespace rcurl.gitstats
 
+@derive(Copy)
 pub struct DateParts {
     pub year: i32,
     pub month: u32,
@@ -125,7 +126,10 @@ priv fn parts_of(dt: std.time.DateTime) -> DateParts {
 
 priv fn local_dt(secs: i64) -> std.time.DateTime needs { std.sys.Clock } {
     let ts = std.time.Timestamp { ns: secs * 1_000_000_000 }
-    std.time.local(ts) catch { _ => std.time.utc(ts) }
+    match (try std.time.local(ts)) {
+        .Ok(dt) => dt,
+        .Err(_) => std.time.utc(ts),
+    }
 }
 
 priv fn ymd(p: DateParts) -> str {
@@ -205,15 +209,6 @@ priv fn blob_tree_lines(data: [u8]) -> i64 {
     (1u64 + std.bytes.count_byte(data, '\n')).to_i64()
 }
 
-priv fn contains_str(list: Vec<str>, value: str) -> bool {
-    for item in list {
-        if item == value {
-            return true
-        }
-    }
-    false
-}
-
 pub fn contains_str_list(list: [str], value: str) -> bool {
     for item in list {
         if item == value {
@@ -279,7 +274,10 @@ struct FastStore {
 
 priv fn load_pack_files(repo: git.Repo) -> Option<Vec<FastPack>> needs { std.sys.Fs } {
     let packs_dir: str = repo.packs_dir()
-    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(packs_dir) catch { _ => return .None }
+    let entries: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list(packs_dir)) {
+        .Ok(entries) => entries,
+        .Err(_) => return .None,
+    }
     let flavor: std.path.PathFlavor = std.path.host_flavor()
     let total: u64 = 0u64
     let out: Vec<FastPack> = []
@@ -297,8 +295,14 @@ priv fn load_pack_files(repo: git.Repo) -> Option<Vec<FastPack>> needs { std.sys
         if !(pack_st.kind is std.sys.FileKind.File) { continue }
         total += pack_st.len
         if total > MAX_MEM_PACKS_BYTES { return .None }
-        let idx_bytes: Vec<u8> = std.sys.Fs.read(idx_path) catch { _ => return .None }
-        let pack_bytes: Vec<u8> = std.sys.Fs.read(pack_path) catch { _ => return .None }
+        let idx_bytes: Vec<u8> = match (try std.sys.Fs.read(idx_path)) {
+            .Ok(bytes) => bytes,
+            .Err(_) => return .None,
+        }
+        let pack_bytes: Vec<u8> = match (try std.sys.Fs.read(pack_path)) {
+            .Ok(bytes) => bytes,
+            .Err(_) => return .None,
+        }
         out.push(FastPack { idx: idx_bytes, pack: pack_bytes })
     }
     .Some(out)
@@ -310,15 +314,12 @@ priv fn fast_store_open(repo: git.Repo) -> Result<FastStore, str> needs { std.sy
     match load_pack_files(repo) {
         .Some(pack_files) => {
             let ps: git.pack.Set = git.pack.Set.empty(fmt)
-            let ok = true
-            for fp in pack_files {
-                git.pack.Set.add_memory(mut ps, fp.idx.view_of(), fp.pack.view_of()) catch {
-                    _ => {
-                        ok = false
-                        break
-                    },
+            let ok = for fp in pack_files {
+                match (try git.pack.Set.add_memory(mut ps, fp.idx.view_of(), fp.pack.view_of())) {
+                    .Ok(_) => (),
+                    .Err(_) => break false,
                 }
-            }
+            } else { true }
             if ok {
                 return .Ok(FastStore {
                     fmt: fmt,
@@ -506,7 +507,7 @@ priv fn diff_trees_fast(
                         diff_trees_fast(mut fs, ea.oid, eb.oid, p, depth + 1u64, mut out)?
                     }
                 } else if ea.is_dir() && !eb.is_dir() {
-                    emit_whole_tree_fast(mut fs, ea.oid, p.clone(), false, depth + 1u64, mut out)?
+                    emit_whole_tree_fast(mut fs, ea.oid, p, false, depth + 1u64, mut out)?
                     out.push(git.diff.FileDiff {
                         path: p, kind: .Added, old_mode: 0u32, new_mode: eb.mode,
                         old_oid: .None, new_oid: .Some(eb.oid),
@@ -872,13 +873,24 @@ priv fn analyze_tags(repo: git.Repo, mut store: git.object.Store) -> Result<(Vec
         let name: str = if rf.name.starts_with("refs/tags/") { rf.name[10..].clone() } else { rf.name.clone() }
         match rf.target {
             .Direct { oid } => {
-                let obj = store.read(oid) catch { _ => continue }
+                let obj_opt: Option<git.object.Object> = try store.read(oid)
+                let obj = match obj_opt {
+                    .Some(obj) => obj,
+                    .None => continue,
+                }
                 let secs: i64 = 0
                 let commit_oid: Option<git.Oid> = .None
                 match obj.kind {
                     .Tag => {
-                        let tag_text = git.object.parse_tag(oid.format(), obj.data.view_of()) catch { _ => continue }
-                        let peeled = store.peel_to_commit(oid) catch { _ => continue }
+                        let tag_text = match (try git.object.parse_tag(oid.format(), obj.data.view_of())) {
+                            .Ok(tag_text) => tag_text,
+                            .Err(_) => continue,
+                        }
+                        let peeled_opt: Option<(git.Oid, git.object.Commit)> = try store.peel_to_commit(oid)
+                        let peeled = match peeled_opt {
+                            .Some(peeled) => peeled,
+                            .None => continue,
+                        }
                         commit_oid = .Some(peeled.0)
                         match tag_text.tagger {
                             .Some(sig) => secs = sig.timestamp,
@@ -886,7 +898,10 @@ priv fn analyze_tags(repo: git.Repo, mut store: git.object.Store) -> Result<(Vec
                         }
                     }
                     .Commit => {
-                        let commit = git.object.parse_commit(oid.format(), obj.data.view_of()) catch { _ => continue }
+                        let commit = match (try git.object.parse_commit(oid.format(), obj.data.view_of())) {
+                            .Ok(commit) => commit,
+                            .Err(_) => continue,
+                        }
                         commit_oid = .Some(oid)
                         secs = commit.committer.timestamp
                     }
@@ -906,15 +921,19 @@ priv fn analyze_tags(repo: git.Repo, mut store: git.object.Store) -> Result<(Vec
     if raw_tags.len() > 0 {
         let gwalk = git.rev.Walk.new(git.rev.WalkOptions {})
         for rt in raw_tags {
-            match (try git.Oid.parse(rt.2.clone())) {
+            match (try git.Oid.parse(rt.2)) {
                 .Ok(o) => gwalk.push(o),
                 .Err(_) => (),
             }
         }
-        let graph: Vec<git.rev.Entry> = gwalk.walk(mut store) catch { _ => {
-            let none: Vec<git.rev.Entry> = []
-            none
-        } }
+        let graph_opt: Option<Vec<git.rev.Entry>> = try gwalk.walk(mut store)
+        let graph: Vec<git.rev.Entry> = match graph_opt {
+            .Some(graph) => graph,
+            .None => {
+                let none: Vec<git.rev.Entry> = []
+                none
+            },
+        }
         let parents_of: std.Map<str, Vec<str>> = std.Map.new()
         let author_of: std.Map<str, str> = std.Map.new()
         for ent in graph {
@@ -985,7 +1004,7 @@ priv fn analyze_tags(repo: git.Repo, mut store: git.object.Store) -> Result<(Vec
 priv fn build_champions(entries: Vec<(str, str, i64)>) -> Vec<Champion> {
     let periods: Vec<str> = []
     for e in entries {
-        if !contains_str(periods, e.0) {
+        if !contains_str_list(periods, e.0) {
             periods.push(e.0.clone())
         }
     }
@@ -1026,7 +1045,11 @@ priv fn build_champions(entries: Vec<(str, str, i64)>) -> Vec<Champion> {
 }
 
 priv fn count_index_files(root: str) -> i64 needs { std.sys.Fs } {
-    let files: Vec<str> = git.index.tracked_under(root, git.index.Options.default()) catch { _ => return 0 }
+    let files_opt: Option<Vec<str>> = try git.index.tracked_under(root, git.index.Options.default())
+    let files: Vec<str> = match files_opt {
+        .Some(files) => files,
+        .None => return 0,
+    }
     files.len().to_i64()
 }
 
@@ -1332,17 +1355,24 @@ pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host, std
             return 1
         }
     }
-    let repo: git.Repo = git.open(target) catch { _ => {
-        rcurl.common.errln("An error occurred:\nnot a git repository (or any of the parent directories): $target")
-        return 1
-    } }
+    let repo_opt: Option<git.Repo> = try git.open(target)
+    let repo: git.Repo = match repo_opt {
+        .Some(repo) => repo,
+        .None => {
+            rcurl.common.errln("An error occurred:\nnot a git repository (or any of the parent directories): $target")
+            return 1
+        },
+    }
     let raw_root: str = if repo.root.len() > 0 { repo.root.clone() } else { repo.git_dir.clone() }
-    let root: str = std.sys.Fs.resolve(raw_root.clone()) catch { _ => raw_root.clone() }
+    let root: str = match (try std.sys.Fs.resolve(raw_root)) {
+        .Ok(root) => root,
+        .Err(_) => raw_root.clone(),
+    }
     if root.len() == 0 {
         rcurl.common.errln("An error occurred:\nnot a git repository (or any of the parent directories): $target")
         return 1
     }
-    let stats: GitStats = match analyze(repo, target.clone()) {
+    let stats: GitStats = match analyze(repo, target) {
         .Ok(s) => s,
         .Err(message) => {
             rcurl.common.errln("An error occurred:\n$message")
@@ -1361,7 +1391,7 @@ pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host, std
     let title: str = rcurl.common.html_escape(stats.project_name)
     let html: str = rcurl.gittemplate.TEMPLATE.replace("__RCURL_TITLE__", title)
     html = html.replace("__RCURL_DATA_JSON__", json_text)
-    match (try std.sys.Fs.write(output_path.clone(), std.bytes.of_str(html))) {
+    match (try std.sys.Fs.write(output_path, std.bytes.of_str(html))) {
         .Ok(_) => (),
         .Err(e) => {
             rcurl.common.errln("An error occurred:\n$e")

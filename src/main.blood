@@ -42,11 +42,11 @@ pub fn main() -> u8 {
             return rcurl.interactive.run(parsed)
         }
         let command = rcurl.history.command_from_cli(parsed)
-        rcurl.log.debug_kv(parsed.log_file, "command", command.clone())
+        rcurl.log.debug_kv(parsed.log_file, "command", command)
         match rcurl.history.save_request(command) {
             .Ok(_) => rcurl.log.debug(parsed.log_file, "history saved"),
             .Err(message) => {
-                rcurl.log.debug_kv(parsed.log_file, "history_save_error", message.clone())
+                rcurl.log.debug_kv(parsed.log_file, "history_save_error", message)
                 rcurl.common.errln("Warning: Failed to save request history: $message")
             },
         }

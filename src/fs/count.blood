@@ -33,7 +33,10 @@ priv fn count_file(path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
     if ext.len() == 0 {
         return .None
     }
-    let bytes: Vec<u8> = std.sys.Fs.read(path) catch { _ => return .None }
+    let bytes: Vec<u8> = match (try std.sys.Fs.read(path)) {
+        .Ok(bytes) => bytes,
+        .Err(_) => return .None,
+    }
     if is_binary(bytes.view_of()) {
         return .None
     }
@@ -71,7 +74,7 @@ pub fn run(target: str) -> u8 needs { std.sys.Host } {
         while w.next() is .Some(entry) {
             if entry.kind is .File {
                 let p = entry.path.to_str_lossy()
-                let rel = rcurl.fsutil.relative_to(target, p.clone())
+                let rel = rcurl.fsutil.relative_to(target, p)
                 if !rcurl.fsutil.has_count_skip_segment(rel) {
                     files.push(p)
                 }
@@ -86,15 +89,13 @@ pub fn run(target: str) -> u8 needs { std.sys.Host } {
             .Some(pair) => {
                 let ext: str = pair.0
                 let lines: u64 = pair.1
-                let found = false
-                for i in 0..groups.len() {
+                let found = for i in 0..groups.len() {
                     if groups[i].0 == ext {
                         groups[i].1 += 1
                         groups[i].2 += lines
-                        found = true
-                        break
+                        break true
                     }
-                }
+                } else { false }
                 if !found {
                     groups.push((ext, 1, lines))
                 }

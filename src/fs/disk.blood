@@ -32,7 +32,7 @@ pub fn run(target: str) -> u8 needs { std.sys.Host } {
         let dirs: Vec<(str, u64)> = []
         let files: Vec<(str, u64)> = []
         for e in children {
-            let child = std.path.join(target, e.name.clone())
+            let child = std.path.join(target, e.name)
             if e.kind is .Dir {
                 dirs.push((e.name.clone(), rcurl.fsutil.dir_size(child)))
             } else if e.kind is .File {

@@ -81,7 +81,7 @@ pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host } {
     if o.verbosity > 0 {
         rcurl.common.errln("Connecting to WHOIS server: $server")
     }
-    let fd: std.os.Fd = match rcurl.net.connect_host(server.clone(), 43, 10_000) {
+    let fd: std.os.Fd = match rcurl.net.connect_host(server, 43, 10_000) {
         .Ok(f) => f,
         .Err(message) => {
             rcurl.common.errln("An error occurred:\n$message")

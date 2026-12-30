@@ -99,7 +99,7 @@ priv fn read_reply(mut conn: rcurl.tlsnet.Conn) -> Result<(u16, str), str> needs
         loop {
             let line = read_line(mut conn)?
             text.push("\n")
-            text.push(line.clone())
+            text.push(line)
             if line.len() >= 4 && line[0..3] == prefix && line.byte(3) == ' ' {
                 break
             }
@@ -143,8 +143,8 @@ priv fn open_data(mut conn: rcurl.tlsnet.Conn, host: str) -> Result<rcurl.tlsnet
             if bar != std.u64.MAX {
                 let port64: u64 = rcurl.common.parse_u64(rest[0..bar].clone()) ?? 0
                 if port64 > 0 && port64 <= 65535 {
-                    let fd = rcurl.net.connect_host(host.clone(), port64.to_u16(), 10_000)?
-                    return .Ok(rcurl.tlsnet.plain_from_fd(move fd))
+                    let fd = rcurl.net.connect_host(host, port64.to_u16(), 10_000)?
+                    return rcurl.tlsnet.plain_from_fd(move fd)
                 }
             }
         }
@@ -180,7 +180,7 @@ priv fn open_data(mut conn: rcurl.tlsnet.Conn, host: str) -> Result<rcurl.tlsnet
         "${h1}.${h2}.${h3}.${h4}"
     }
     let fd = rcurl.net.connect_host(addr, port, 10_000)?
-    .Ok(rcurl.tlsnet.plain_from_fd(move fd))
+    rcurl.tlsnet.plain_from_fd(move fd)
 }
 
 priv fn apply_range(data: Vec<u8>, spec: str) -> Result<Vec<u8>, str> {
@@ -369,10 +369,10 @@ priv fn ftp_session(mut conn: rcurl.tlsnet.Conn, o: rcurl.cli.CliOptions, parts:
 
     if o.upload_file is .Some(_) {
         let upload_path: str = o.upload_file ?? ""
-        let bytes: Vec<u8> = std.sys.Fs.read(upload_path.clone()) catch { e => return .Err("$e") }
-        let name = rcurl.fsutil.base_name(upload_path.clone())
-        let data = open_data(mut conn, parts.host.clone())?
-        store_on(mut conn, move data, bytes, name, secure, parts.host.clone(), roots.clone())?
+        let bytes: Vec<u8> = std.sys.Fs.read(upload_path) catch { e => return .Err("$e") }
+        let name = rcurl.fsutil.base_name(upload_path)
+        let data = open_data(mut conn, parts.host)?
+        store_on(mut conn, move data, bytes, name, secure, parts.host, roots)?
     } else if o.quote is .Some(_) {
         let quote: str = o.quote ?? ""
         send_cmd(mut conn, "SITE $quote")?
@@ -381,15 +381,15 @@ priv fn ftp_session(mut conn: rcurl.tlsnet.Conn, o: rcurl.cli.CliOptions, parts:
             return .Err("SITE failed: ${r.1}")
         }
     } else {
-        let data = open_data(mut conn, parts.host.clone())?
-        let fetched = list_from(mut conn, move data, secure, parts.host.clone(), roots.clone())
+        let data = open_data(mut conn, parts.host)?
+        let fetched = list_from(mut conn, move data, secure, parts.host, roots)
         let raw = fetched?
         let list_text = std.text.from_utf8_lossy(raw.view_of())
         let lines: Vec<str> = list_text.lines()
         let listed: Vec<u8> = std.bytes.of_str(rcurl.common.join(lines, "\n"))
         let item: Vec<u8> = listed
         match o.range {
-            .Some(spec) => match apply_range(item.clone(), spec) {
+            .Some(spec) => match apply_range(item, spec) {
                 .Ok(v) => item = v,
                 .Err(e) => return .Err(e),
             }
@@ -397,7 +397,7 @@ priv fn ftp_session(mut conn: rcurl.tlsnet.Conn, o: rcurl.cli.CliOptions, parts:
         }
         match o.output {
             .Some(path) => {
-                std.sys.Fs.write(path, item) catch { _ => () }
+                std.sys.Fs.write(path, item) catch { e => return .Err("$e") }
             }
             .None => {
                 rcurl.common.outln(std.text.from_utf8_lossy(item.view_of()))
@@ -448,7 +448,7 @@ priv fn ftps_start(move conn: rcurl.tlsnet.Conn, host: str, roots: tls.TrustStor
 
 priv fn load_roots(o: rcurl.cli.CliOptions) -> Result<tls.TrustStore, str> needs { std.sys.Fs, std.sys.TlsRoots } {
     match o.cert_path {
-        .Some(p) => rcurl.tlsnet.roots_from_pem_file(p.clone()),
+        .Some(p) => rcurl.tlsnet.roots_from_pem_file(p),
         .None => rcurl.tlsnet.system_roots(),
     }
 }
@@ -469,21 +469,21 @@ priv fn run_ftps(o: rcurl.cli.CliOptions, _url: str) -> u8 needs { std.sys.Host,
             return 1
         }
     }
-    let trust = match load_roots(o.clone()) {
+    let trust = match load_roots(o) {
         .Ok(r) => r,
         .Err(e) => {
             rcurl.common.errln("An error occurred:\n$e")
             return 1
         }
     }
-    let plain = match rcurl.tlsnet.connect_plain(parts.host.clone(), parts.port) {
+    let plain = match rcurl.tlsnet.connect_plain(parts.host, parts.port) {
         .Ok(v) => v,
         .Err(e) => {
             rcurl.common.errln("An error occurred:\n$e")
             return 1
         }
     }
-    let conn = match ftps_start(move plain, parts.host.clone(), trust.clone()) {
+    let conn = match ftps_start(move plain, parts.host, trust) {
         .Ok(c) => c,
         .Err(e) => {
             rcurl.common.errln("An error occurred:\n$e")
@@ -533,7 +533,7 @@ pub fn run(o: rcurl.cli.CliOptions, url: str) -> u8 needs { std.sys.Host, tls.Tl
             return 1
         }
     }
-    let conn = match rcurl.tlsnet.connect_plain(parts.host.clone(), parts.port) {
+    let conn = match rcurl.tlsnet.connect_plain(parts.host, parts.port) {
         .Ok(v) => v,
         .Err(e) => {
             rcurl.common.errln("An error occurred:\n$e")

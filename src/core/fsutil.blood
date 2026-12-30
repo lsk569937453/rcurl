@@ -3,9 +3,12 @@ namespace rcurl.fsutil
 /// Total size in bytes of all regular files below `path` (symlinks are not followed).
 pub fn dir_size(path: str) -> u64 needs { std.sys.Fs } {
     let total: u64 = 0
-    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(path) catch { _ => return total }
+    let entries: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list(path)) {
+        .Ok(entries) => entries,
+        .Err(_) => return total,
+    }
     for e in entries {
-        let child = std.path.join(path, e.name.clone())
+        let child = std.path.join(path, e.name)
         if e.kind is .File {
             match (try std.sys.Fs.stat(child)) {
                 .Ok(st) => total += st.len,

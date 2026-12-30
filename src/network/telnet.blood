@@ -4,12 +4,18 @@ namespace rcurl.telnetcmd
 /// Returns false when the peer closed the connection.
 priv fn pump(fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Stdio } {
     loop {
-        let avail = std.sys.Net.readable(fd) catch { _ => 0 }
+        let avail = match (try std.sys.Net.readable(fd)) {
+            .Ok(avail) => avail,
+            .Err(_) => 0,
+        }
         if avail == 0 {
             return true
         }
         let buf = std.bytes.Bytes.new()
-        let n = std.sys.Net.recv_upto(fd, mut buf, if avail > 4096 { 4096 } else { avail }) catch { _ => return false }
+        let n = match (try std.sys.Net.recv_upto(fd, mut buf, if avail > 4096 { 4096 } else { avail })) {
+            .Ok(n) => n,
+            .Err(_) => return false,
+        }
         if n == 0 {
             return false
         }
@@ -63,7 +69,10 @@ priv fn pump(fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Stdio } {
             i += 1
         }
         if replies.len() > 0 {
-            std.sys.Net.send(fd, replies.view_of()) catch { _ => () }
+            match (try std.sys.Net.send(fd, replies.view_of())) {
+                .Ok(_) => (),
+                .Err(_) => return false,
+            }
         }
         if out.len() > 0 {
             let text = std.text.from_utf8_lossy(out.view_of())
@@ -75,7 +84,7 @@ priv fn pump(fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Stdio } {
 /// Connects to a telnet server, relaying server output and lines typed on standard input.
 pub fn run(host: str, port: u16) -> u8 needs { std.sys.Host } {
     rcurl.common.outln("Connecting to ${host}:${port}...")
-    let fd = match rcurl.net.connect_host(host.clone(), port, 10_000) {
+    let fd = match rcurl.net.connect_host(host, port, 10_000) {
         .Ok(v) => v,
         .Err(message) => {
             rcurl.common.errln("An error occurred:\n$message")
@@ -119,7 +128,10 @@ pub fn run(host: str, port: u16) -> u8 needs { std.sys.Host } {
                 std.sys.Net.close_quiet(move fd)
                 return 0
             }
-            let avail = std.sys.Net.readable(fd) catch { _ => 0 }
+            let avail = match (try std.sys.Net.readable(fd)) {
+                .Ok(avail) => avail,
+                .Err(_) => 0,
+            }
             if avail > 0 {
                 quiet = 0
             } else {

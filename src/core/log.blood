@@ -80,7 +80,10 @@ priv fn beijing_stamp(ns: i64) -> str {
 /// Returns the log file path on success.
 pub fn init_file() -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
     let dir = default_dir()
-    let present = std.sys.Fs.exists(dir) catch { _ => false }
+    let present = match (try std.sys.Fs.exists(dir)) {
+        .Ok(present) => present,
+        .Err(_) => false,
+    }
     if !present {
         let ok = (try std.sys.Fs.make_dir_all(dir))
         match ok {
@@ -90,7 +93,10 @@ pub fn init_file() -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
     }
     let name = "rcurl-${date_stamp()}.log"
     let path = std.path.join(dir, name)
-    let exists = std.sys.Fs.exists(path) catch { _ => false }
+    let exists = match (try std.sys.Fs.exists(path)) {
+        .Ok(exists) => exists,
+        .Err(_) => false,
+    }
     if !exists {
         let header = "# rcurl debug log\n"
         let bytes: Vec<u8> = std.bytes.of_str(header)
@@ -100,7 +106,11 @@ pub fn init_file() -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
         }
     }
     let sep = "\n# --- session start: ${beijing_time_line(std.sys.Clock.wall())} (UTC+8) ---\n"
-    let old = std.sys.Fs.read_text(path) catch { _ => "" }
+    let old_opt: Option<str> = try std.sys.Fs.read_text(path)
+    let old = match old_opt {
+        .Some(old) => old,
+        .None => return .None,
+    }
     let all = "$old$sep"
     let bytes: Vec<u8> = std.bytes.of_str(all)
     match (try std.sys.Fs.write(path, bytes)) {
@@ -116,10 +126,17 @@ pub fn debug(path_opt: Option<str>, msg: str) needs { std.sys.Fs, std.sys.Clock 
         .Some(path) => {
             let ts = std.sys.Clock.wall()
             let line = "[${beijing_stamp(ts.ns)}] DEBUG ${msg}\n"
-            let old = std.sys.Fs.read_text(path) catch { _ => "" }
+            let old_opt: Option<str> = try std.sys.Fs.read_text(path)
+            let old = match old_opt {
+                .Some(old) => old,
+                .None => return,
+            }
             let all = "$old$line"
             let bytes: Vec<u8> = std.bytes.of_str(all)
-            std.sys.Fs.write(path, bytes) catch { _ => () }
+            match (try std.sys.Fs.write(path, bytes)) {
+                .Ok(_) => (),
+                .Err(_) => return,
+            }
         },
     }
 }

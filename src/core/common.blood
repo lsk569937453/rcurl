@@ -2,7 +2,10 @@ namespace rcurl.common
 
 /// Writes text to standard output, ignoring a closed pipe or other output failure.
 pub fn out(s: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out(s) catch { _ => () }
+    match (try std.sys.Stdio.write_out(s)) {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
 }
 
 /// Writes one line to standard output.
@@ -147,8 +150,8 @@ pub fn is_digit_byte(b: u8) -> bool {
 
 /// Parses an unsigned integer with the strict std parser.
 pub fn parse_u64(s: str) -> Option<u64> {
-    let v: u64 = std.num.parse_u64(s) catch { _ => { return .None } }
-    .Some(v)
+    let v: Option<u64> = try std.num.parse_u64(s)
+    v
 }
 
 /// Parses a duration such as `30s`, `500ms`, `10m` or `1d` into milliseconds.
@@ -258,7 +261,10 @@ pub fn home_dir() -> str needs { std.sys.Env } {
 pub fn read_all_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } {
     let buf = std.bytes.Bytes.new()
     loop {
-        let n = std.sys.Stdio.read_in(mut buf) catch { _ => { return buf } }
+        let n = match (try std.sys.Stdio.read_in(mut buf)) {
+            .Ok(n) => n,
+            .Err(_) => return buf,
+        }
         if n == 0 {
             return buf
         }
@@ -307,7 +313,13 @@ pub fn StdinReader.read_line(mut r: StdinReader) -> Option<str> needs { std.sys.
             r.scan = 0
             return .Some(text)
         }
-        let n = std.sys.Stdio.read_in(mut r.buf) catch { _ => { r.eof = true; return .None } }
+        let n = match (try std.sys.Stdio.read_in(mut r.buf)) {
+            .Ok(n) => n,
+            .Err(_) => {
+                r.eof = true
+                return .None
+            },
+        }
         if n == 0 {
             r.eof = true
         }
@@ -366,7 +378,10 @@ pub fn run_capture(program: str, args: Vec<str>) -> Result<std.sys.Output, str> 
 /// Local wall-clock line in the style `Wed Dec 30 12:00:00 2026`.
 pub fn local_time_line() -> str needs { std.sys.Clock } {
     let ts = std.sys.Clock.wall()
-    let dt = std.time.local(ts) catch { _ => return "${ts}" }
+    let dt = match (try std.time.local(ts)) {
+        .Ok(dt) => dt,
+        .Err(_) => return "${ts}",
+    }
     let d = dt.date
     let t = dt.time
     let wd = std.time.weekday_short(std.time.weekday(d))
@@ -384,8 +399,8 @@ pub fn local_time_line() -> str needs { std.sys.Clock } {
 
 /// Parses a signed integer.
 pub fn parse_i64(s: str) -> Option<i64> {
-    let v: i64 = std.num.parse_i64(s) catch { _ => { return .None } }
-    .Some(v)
+    let v: Option<i64> = try std.num.parse_i64(s)
+    v
 }
 
 /// The system temporary directory, falling back to the current directory.

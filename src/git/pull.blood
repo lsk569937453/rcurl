@@ -137,7 +137,11 @@ pub fn exit_text(exit: std.sys.Exit) -> str {
 
 /// The checked out branch name, or None for a detached HEAD.
 priv fn read_branch(git_dir: str) -> Option<str> needs { std.sys.Fs } {
-    let head = std.sys.Fs.read_text(std.path.join(git_dir, "HEAD")) catch { _ => return .None }
+    let head_opt: Option<str> = try std.sys.Fs.read_text(std.path.join(git_dir, "HEAD"))
+    let head = match head_opt {
+        .Some(head) => head,
+        .None => return .None,
+    }
     let text: str = head.trim().clone()
     if text.starts_with("ref: refs/heads/") {
         .Some(text[16..].clone())
@@ -191,11 +195,11 @@ priv fn parse_config(text: str) -> Vec<(str, str)> {
 /// Reads the checked out branch, remotes and upstream remote of a repository.
 pub fn read_meta(repo_path: str) -> Result<RepoMeta, str> needs { std.sys.Fs } {
     let dotgit = std.path.join(repo_path, ".git")
-    let st = std.sys.Fs.stat(dotgit.clone()) catch { _ => return .Err("cannot read .git") }
+    let st = std.sys.Fs.stat(dotgit) catch { _ => return .Err("cannot read .git") }
     let git_dir: str = if st.kind is .Dir {
         dotgit.clone()
     } else if st.kind is .File {
-        let text = std.sys.Fs.read_text(dotgit.clone()) catch { _ => return .Err("cannot read .git file") }
+        let text = std.sys.Fs.read_text(dotgit) catch { _ => return .Err("cannot read .git file") }
         let trimmed: str = text.trim().clone()
         if !trimmed.starts_with("gitdir:") {
             return .Err("unsupported .git file")
@@ -209,7 +213,7 @@ pub fn read_meta(repo_path: str) -> Result<RepoMeta, str> needs { std.sys.Fs } {
     } else {
         return .Err("unsupported .git entry")
     }
-    let branch = read_branch(git_dir.clone())
+    let branch = read_branch(git_dir)
     let config_path = std.path.join(git_dir, "config")
     let config_text = std.sys.Fs.read_text(config_path) catch { _ => return .Err("cannot read config") }
     let pairs = parse_config(config_text)
@@ -327,7 +331,7 @@ pub fn run_captured_job(job: PullJob) -> PullAttempt needs { std.sys.Process } {
         job: owned_job,
         result: PullResult.SpawnFailed { error: "$e" },
     } }
-    let text = captured_output_text(out.stdout.clone(), out.stderr.clone())
+    let text = captured_output_text(out.stdout, out.stderr)
     if rcurl.common.exit_ok(out) {
         PullAttempt { job: owned_job, result: PullResult.Pulled { output: text } }
     } else {
@@ -498,9 +502,11 @@ pub fn find_git_repos(root: str) -> Vec<str> needs { std.sys.Fs } {
     roots.push(root.clone())
     let opts = walk.Options.from_strs(roots)
     opts.sorted = true
-    for name in ["node_modules", "target", "dist", "build", "out", ".venv", "venv", "__pycache__", ".gradle", ".next", ".hg", ".svn"] {
-        opts.excludes.push(walk.Glob.parse("**/$name"))
-        opts.excludes.push(walk.Glob.parse(name))
+    for name in [".git", "node_modules", "target", "dist", "build", "out", ".venv", "venv", "__pycache__", ".gradle", ".next", ".hg", ".svn"] {
+        if rcurl.fsutil.is_pull_skip_dir(name) {
+            opts.excludes.push(walk.Glob.parse("**/$name"))
+            opts.excludes.push(walk.Glob.parse(name))
+        }
     }
     let w = walk.Walk.new(move opts)
     while w.next() is .Some(entry) {
@@ -509,7 +515,7 @@ pub fn find_git_repos(root: str) -> Vec<str> needs { std.sys.Fs } {
         }
         if entry.kind is .Dir {
             let p = entry.path.to_str_lossy()
-            if is_git_root(p.clone()) {
+            if is_git_root(p) {
                 repos.push(p)
             }
         }
@@ -519,7 +525,10 @@ pub fn find_git_repos(root: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 pub fn is_git_root(path: str) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.exists(std.path.join(path, ".git")) catch { _ => false }
+    match (try std.sys.Fs.exists(std.path.join(path, ".git"))) {
+        .Ok(exists) => exists,
+        .Err(_) => false,
+    }
 }
 
 pub fn effective_workers(requested: u16, repositories: u64) -> u64 {
@@ -555,19 +564,19 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
         return 1
     }
     let start = std.time.Timer.start()
-    let keyword_lower = rcurl.common.lower(keyword.clone())
+    let keyword_lower = rcurl.common.lower(keyword)
 
-    let repos = find_git_repos(target.clone())
+    let repos = find_git_repos(target)
     let scanned = repos.len()
     let matched: Vec<RemoteMatch> = []
     let skipped: Vec<SkippedRepo> = []
 
     for repo_path in repos {
-        match read_meta(repo_path.clone()) {
+        match read_meta(repo_path) {
             .Ok(meta) => {
                 let branch = meta.branch.clone()
                 let tracked_name = meta.tracked_remote.clone()
-                match match_remote(meta, keyword_lower.clone()) {
+                match match_remote(meta, keyword_lower) {
                     .Some(found) => {
                         let upstream_matches = match tracked_name {
                             .Some(name) => name == found.0,
@@ -591,14 +600,14 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
     if matched.len() == 0 {
         rcurl.common.outln("No git repositories with a remote matching '$keyword' under: $target")
         let no_failures: Vec<PullFailure> = []
-        print_summary(scanned, 0, 0, 0, no_failures, skipped, 0, target.clone(), keyword.clone(), dry_run, start.elapsed_ms())
+        print_summary(scanned, 0, 0, 0, no_failures, skipped, 0, target, keyword, dry_run, start.elapsed_ms())
         return 0
     }
 
     let total = matched.len()
     let runnable: u64 = 0
     for found in matched {
-        if pull_args(found.upstream_matches, found.remote.clone(), found.branch.clone()) is .Some(_) {
+        if pull_args(found.upstream_matches, found.remote, found.branch) is .Some(_) {
             runnable += 1
         }
     }
@@ -616,17 +625,17 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
             index += 1
             rcurl.common.outln("[${index}/${total}] ${found.path}")
             rcurl.common.outln("      ${found.remote} -> ${found.url}")
-            match pull_args(found.upstream_matches, found.remote.clone(), found.branch.clone()) {
+            match pull_args(found.upstream_matches, found.remote, found.branch) {
                 .None => {
                     rcurl.common.outln("      skipped: not on a branch")
                     skipped.push(SkippedRepo { path: found.path.clone(), reason: "not on a branch (detached HEAD)" })
                 }
                 .Some(args) => {
                     if dry_run {
-                        rcurl.common.outln("      ${manual_command(found.path.clone(), args.clone())}")
+                        rcurl.common.outln("      ${manual_command(found.path, args)}")
                         planned += 1
                     } else {
-                        match run_inherited(found.path.clone(), args.clone()) {
+                        match run_inherited(found.path, args) {
                             .Ok(exit) => {
                                 let success = match exit {
                                     .Code { code } => code == 0,
@@ -643,7 +652,7 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
                                         status: "git pull exited with ${exit_text(exit)}".clone(),
                                         kind: .Other,
                                         output: .None,
-                                        manual: manual_command(found.path.clone(), args.clone()),
+                                        manual: manual_command(found.path, args),
                                     })
                                 }
                             }
@@ -656,7 +665,7 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
                                     status: "failed to run git: $err".clone(),
                                     kind: .Other,
                                     output: .None,
-                                    manual: manual_command(found.path.clone(), args.clone()),
+                                    manual: manual_command(found.path, args),
                                 })
                                 rcurl.common.errln("An error occurred:\npull: failed to run git ($err). Is git installed and on PATH?")
                                 fatal = true
@@ -673,7 +682,7 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
         let index: u64 = 0
         for found in matched {
             index += 1
-            match pull_args(found.upstream_matches, found.remote.clone(), found.branch.clone()) {
+            match pull_args(found.upstream_matches, found.remote, found.branch) {
                 .Some(args) => pending.push(PullJob {
                     index,
                     path: found.path.clone(),
@@ -695,7 +704,7 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
             match attempt.result {
                 .Pulled { .. } => pulled += 1,
                 .Failed { reason, output } => {
-                    let kind = classify(output.clone())
+                    let kind = classify(output)
                     let output_opt: Option<str> = if output.trim().len() > 0 { .Some(output.clone()) } else { .None }
                     failures.push(PullFailure {
                         path: attempt.job.path.clone(),
@@ -705,7 +714,7 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
                         status: reason.clone(),
                         kind,
                         output: output_opt,
-                        manual: manual_command(attempt.job.path.clone(), attempt.job.args.clone()),
+                        manual: manual_command(attempt.job.path, attempt.job.args),
                     })
                 }
                 .SpawnFailed { error } => {
@@ -718,7 +727,7 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
         }
     }
 
-    print_summary(scanned, total, planned, pulled, failures, skipped, aborted, target.clone(), keyword.clone(), dry_run, start.elapsed_ms())
+    print_summary(scanned, total, planned, pulled, failures, skipped, aborted, target, keyword, dry_run, start.elapsed_ms())
     if fatal {
         return 1
     }

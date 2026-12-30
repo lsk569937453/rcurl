@@ -406,7 +406,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
             return 1
         }
     }
-    rcurl.log.debug_kv(o.log_file, "http.url", url.clone())
+    rcurl.log.debug_kv(o.log_file, "http.url", url)
 
     let wants_info = o.tls_info || o.cert_info || o.tls_info_json || o.cert_info_json
     if wants_info && is_https(url) {
@@ -427,12 +427,12 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
 
     while count < MAX_REDIRECTS {
         let https = is_https(url)
-        rcurl.log.debug_kv(o.log_file, "http.request_url", url.clone())
+        rcurl.log.debug_kv(o.log_file, "http.request_url", url)
         rcurl.log.debug_kv(o.log_file, "http.https", "$https")
-        let req: http.ClientRequest = match build_request(o, url.clone()) {
+        let req: http.ClientRequest = match build_request(o, url) {
             .Ok(r) => r,
             .Err(msg) => {
-                rcurl.log.debug_kv(o.log_file, "http.build_error", msg.clone())
+                rcurl.log.debug_kv(o.log_file, "http.build_error", msg)
                 rcurl.common.errln("An error occurred:\n$msg")
                 return 1
             }
@@ -461,14 +461,20 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
         if status >= 300 && status < 400 {
             match resp.header("location") {
                 .Some(location) => {
-                    let base = http.parse_url(url) catch { _ => {
-                        rcurl.common.errln("An error occurred:\nFailed to parse current URL")
-                        return 1
-                    } }
-                    let next = http.resolve_location(base, location) catch { _ => {
-                        rcurl.common.errln("An error occurred:\nFailed to parse redirect location")
-                        return 1
-                    } }
+                    let base = match (try http.parse_url(url)) {
+                        .Ok(base) => base,
+                        .Err(_) => {
+                            rcurl.common.errln("An error occurred:\nFailed to parse current URL")
+                            return 1
+                        },
+                    }
+                    let next = match (try http.resolve_location(base, location)) {
+                        .Ok(next) => next,
+                        .Err(_) => {
+                            rcurl.common.errln("An error occurred:\nFailed to parse redirect location")
+                            return 1
+                        },
+                    }
                     url = http.url_text(next)
                     if o.verbosity >= 1 {
                         rcurl.common.out("\nRedirecting to: $url (${count + 1}/${MAX_REDIRECTS})\n")
@@ -484,7 +490,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
         }
 
         if o.time {
-            rcurl.common.out(timing_report(url.clone(), total_ms))
+            rcurl.common.out(timing_report(url, total_ms))
         }
 
         if o.head {

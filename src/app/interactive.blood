@@ -15,7 +15,6 @@ pub struct WinStdHandle {
 }
 
 /// Contiguous 32-record `INPUT_RECORD` batch for `WriteConsoleInputW`.
-@derive(Copy)
 @repr(C)
 pub struct WinConsoleInputBatch {
     pub items: [std.sys.WinInputRecord; 32],
@@ -100,7 +99,7 @@ pub fn filtered_indices(entries: Vec<str>, query: str) -> Vec<u64> {
     let out: Vec<u64> = []
     let terms: Vec<str> = []
     for raw in std.text.split_whitespace(query) {
-        let t: str = rcurl.common.lower(raw.clone())
+        let t: str = rcurl.common.lower(raw)
         if t.len() > 0 {
             terms.push(t)
         }
@@ -113,13 +112,11 @@ pub fn filtered_indices(entries: Vec<str>, query: str) -> Vec<u64> {
     }
     for i in 0..entries.len() {
         let lower = rcurl.common.lower(entries[i].clone())
-        let all = true
-        for term in terms {
+        let all = for term in terms {
             if !lower.contains(term) {
-                all = false
-                break
+                break false
             }
-        }
+        } else { true }
         if all {
             out.push(i)
         }
@@ -157,7 +154,7 @@ pub fn on_event(mut s: HistoryUi, ev: terminal.Event) -> tui.Action {
                     return .Redraw
                 }
                 if code == terminal.KEY_END {
-                    let filtered = filtered_indices(s.entries, s.query.clone())
+                    let filtered = filtered_indices(s.entries, s.query)
                     if filtered.len() > 0 {
                         s.selected = filtered.len() - 1
                     }
@@ -215,7 +212,7 @@ pub fn on_event(mut s: HistoryUi, ev: terminal.Event) -> tui.Action {
                 return .Redraw
             }
             if code == terminal.KEY_END {
-                let filtered = filtered_indices(s.entries, s.query.clone())
+                let filtered = filtered_indices(s.entries, s.query)
                 if filtered.len() > 0 {
                     s.selected = filtered.len() - 1
                 }
@@ -234,7 +231,7 @@ pub fn on_event(mut s: HistoryUi, ev: terminal.Event) -> tui.Action {
 }
 
 priv fn move_selection(mut s: HistoryUi, delta: i64) -> tui.Action {
-    let filtered = filtered_indices(s.entries, s.query.clone())
+    let filtered = filtered_indices(s.entries, s.query)
     if filtered.len() == 0 {
         return .Redraw
     }
@@ -253,7 +250,7 @@ priv fn move_selection(mut s: HistoryUi, delta: i64) -> tui.Action {
 }
 
 priv fn confirm_selection(mut s: HistoryUi) -> tui.Action {
-    let filtered = filtered_indices(s.entries, s.query.clone())
+    let filtered = filtered_indices(s.entries, s.query)
     if filtered.len() == 0 {
         return .None
     }
@@ -395,7 +392,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs {
         return 1
     }
     if state.confirmed && state.chosen.len() > 0 {
-        if !inject_console_command(state.chosen.clone()) {
+        if !inject_console_command(state.chosen) {
             rcurl.common.outln(state.chosen)
         }
     }

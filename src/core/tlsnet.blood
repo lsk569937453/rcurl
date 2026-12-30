@@ -44,19 +44,28 @@ priv fn put_stream(mut c: Conn, move s: tls.io.Stream) needs { std.sys.Net, tls.
 
 pub fn connect_plain(host: str, port: u16) -> Result<Conn, str> needs { std.sys.Host } {
     let fd = rcurl.net.connect_host(host, port, 30_000)?
-    std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+    std.sys.Net.set_nonblocking(fd, false) catch { e => {
+        std.sys.Net.close_quiet(move fd)
+        return .Err("$e")
+    } }
     .Ok(Conn { fd: .Some(fd), stream: .None, buf: std.bytes.Bytes.new(), eof: false, broken: false })
 }
 
 /// Wraps an already-connected plain TCP socket.
-pub fn plain_from_fd(move fd: std.os.Fd) -> Conn needs { std.sys.Net } {
-    std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
-    Conn { fd: .Some(move fd), stream: .None, buf: std.bytes.Bytes.new(), eof: false, broken: false }
+pub fn plain_from_fd(move fd: std.os.Fd) -> Result<Conn, str> needs { std.sys.Net } {
+    std.sys.Net.set_nonblocking(fd, false) catch { e => {
+        std.sys.Net.close_quiet(move fd)
+        return .Err("$e")
+    } }
+    .Ok(Conn { fd: .Some(move fd), stream: .None, buf: std.bytes.Bytes.new(), eof: false, broken: false })
 }
 
 /// Runs a TLS 1.3 client handshake over an already-connected socket.
 pub fn wrap_tls(move fd: std.os.Fd, host: str, roots: tls.TrustStore, alpn: Vec<str>) -> Result<Conn, str> needs { std.sys.Host, tls.Tls } {
-    std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+    std.sys.Net.set_nonblocking(fd, false) catch { e => {
+        std.sys.Net.close_quiet(move fd)
+        return .Err("$e")
+    } }
     let name = tls.ServerName.parse(host) catch { _ => {
         std.sys.Net.close_quiet(move fd)
         return .Err("invalid server name: $host")

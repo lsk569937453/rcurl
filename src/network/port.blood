@@ -59,7 +59,7 @@ priv fn parse_hex_bytes(hex: str) -> Vec<u8> {
 }
 
 priv fn decode_ipv4(hex: str) -> str {
-    let bytes = parse_hex_bytes(hex.clone())
+    let bytes = parse_hex_bytes(hex)
     if bytes.len() != 4 {
         return hex.clone()
     }
@@ -137,18 +137,27 @@ priv fn socket_inode_of(link: str) -> Option<str> {
 /// Maps socket inodes to owning PIDs by scanning `/proc/<pid>/fd/*` symlinks.
 priv fn inode_pid_map() -> std.Map<str, u32> needs { std.sys.Fs } {
     let map: std.Map<str, u32> = std.Map.new()
-    let procs: Vec<std.sys.DirEntry> = std.sys.Fs.list("/proc") catch { _ => return map }
+    let procs: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list("/proc")) {
+        .Ok(procs) => procs,
+        .Err(_) => return map,
+    }
     for pe in procs {
         let pname: str = pe.name.clone()
-        if !is_all_digits(pname.clone()) {
+        if !is_all_digits(pname) {
             continue
         }
-        let pid: u64 = rcurl.common.parse_u64(pname.clone()) ?? 0
+        let pid: u64 = rcurl.common.parse_u64(pname) ?? 0
         let fd_dir = "/proc/${pname}/fd"
-        let fds: Vec<std.sys.DirEntry> = std.sys.Fs.list(fd_dir) catch { _ => continue }
+        let fds: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list(fd_dir)) {
+            .Ok(fds) => fds,
+            .Err(_) => continue,
+        }
         for fe in fds {
             let link_path = "/proc/${pname}/fd/${fe.name}"
-            let target: str = std.sys.Fs.read_link(link_path) catch { _ => continue }
+            let target: str = match (try std.sys.Fs.read_link(link_path)) {
+                .Ok(target) => target,
+                .Err(_) => continue,
+            }
             match socket_inode_of(target) {
                 .Some(ino) => {
                     if !map.contains(ino.clone()) {
@@ -163,7 +172,11 @@ priv fn inode_pid_map() -> std.Map<str, u32> needs { std.sys.Fs } {
 }
 
 priv fn parse_proc_net(path: str, proto: str, ipv6: bool, listeners_only: bool, inodes: std.Map<str, u32>, mut out: Vec<PortInfo>) needs { std.sys.Fs } {
-    let text: str = std.sys.Fs.read_text(path) catch { _ => return }
+    let text_opt: Option<str> = try std.sys.Fs.read_text(path)
+    let text: str = match text_opt {
+        .Some(text) => text,
+        .None => return,
+    }
     let first = true
     for raw in text.lines() {
         if first {
@@ -182,9 +195,9 @@ priv fn parse_proc_net(path: str, proto: str, ipv6: bool, listeners_only: bool, 
         let state_hex: str = parts[3].clone()
         let inode: str = parts[9].clone()
         let is_listen = if listeners_only {
-            rcurl.common.lower(state_hex.clone()) == "0a"
+            rcurl.common.lower(state_hex) == "0a"
         } else {
-            rcurl.common.lower(state_hex.clone()) == "07"
+            rcurl.common.lower(state_hex) == "07"
         }
         if !is_listen {
             continue
@@ -218,10 +231,10 @@ priv fn parse_proc_net(path: str, proto: str, ipv6: bool, listeners_only: bool, 
 priv fn list_linux() -> Result<Vec<PortInfo>, str> needs { std.sys.Fs } {
     let inodes = inode_pid_map()
     let ports: Vec<PortInfo> = []
-    parse_proc_net("/proc/net/tcp", "TCP", false, true, inodes.clone(), mut ports)
-    parse_proc_net("/proc/net/tcp6", "TCP", true, true, inodes.clone(), mut ports)
-    parse_proc_net("/proc/net/udp", "UDP", false, false, inodes.clone(), mut ports)
-    parse_proc_net("/proc/net/udp6", "UDP", true, false, inodes.clone(), mut ports)
+    parse_proc_net("/proc/net/tcp", "TCP", false, true, inodes, mut ports)
+    parse_proc_net("/proc/net/tcp6", "TCP", true, true, inodes, mut ports)
+    parse_proc_net("/proc/net/udp", "UDP", false, false, inodes, mut ports)
+    parse_proc_net("/proc/net/udp6", "UDP", true, false, inodes, mut ports)
     .Ok(ports)
 }
 

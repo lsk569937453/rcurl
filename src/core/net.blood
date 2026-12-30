@@ -19,7 +19,7 @@ pub fn resolve_first(host: str) -> Result<str, str> needs { std.sys.Dns } {
 }
 
 /// Resolves `host` and connects a blocking TCP stream with a timeout.
-pub fn connect_host(host: str, port: u16, timeout_ms: u64) -> Result<std.os.Fd, str> needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+pub fn connect_host(host: str, port: u16, timeout_ms: u64) -> Result<std.os.Fd, str> needs { std.sys.Net, std.sys.Dns } {
     let literal: Option<std.sys.SocketAddr> = match (try std.sys.SocketAddr.parse_ip(host, port)) {
         .Ok(a) => .Some(a),
         .Err(_) => .None,

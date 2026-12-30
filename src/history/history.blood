@@ -18,18 +18,31 @@ pub fn history_path() -> str needs { std.sys.Env } {
 /// Reads all history entries; a missing or malformed file reads as an empty history.
 pub fn load_entries() -> Vec<HistoryEntry> needs { std.sys.Env, std.sys.Fs } {
     let path = history_path()
-    let present = std.sys.Fs.exists(path) catch { _ => false }
+    let present = match (try std.sys.Fs.exists(path)) {
+        .Ok(present) => present,
+        .Err(_) => false,
+    }
     if !present {
         return []
     }
-    let content = std.sys.Fs.read_text(path) catch { _ => return [] }
-    std.json.decode<Vec<HistoryEntry>>(content) catch { _ => [] }
+    let content_opt: Option<str> = try std.sys.Fs.read_text(path)
+    let content = match content_opt {
+        .Some(content) => content,
+        .None => return [],
+    }
+    match (try std.json.decode<Vec<HistoryEntry>>(content)) {
+        .Ok(entries) => entries,
+        .Err(_) => [],
+    }
 }
 
 /// Prepends `command` to the history, removing any older identical entry.
 pub fn save_request(command: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
     let dir = history_dir()
-    let present = std.sys.Fs.exists(dir) catch { _ => false }
+    let present = match (try std.sys.Fs.exists(dir)) {
+        .Ok(present) => present,
+        .Err(_) => false,
+    }
     if !present {
         std.sys.Fs.make_dir_all(dir) catch { e => return .Err("$e") }
     }

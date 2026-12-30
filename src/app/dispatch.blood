@@ -8,11 +8,11 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
                 let sep: u64 = u.find("://") ?? std.u64.MAX
                 let scheme: str = if sep == std.u64.MAX { "" } else { rcurl.common.lower(u[0..sep].clone()) }
                 rcurl.log.debug_kv(o.log_file, "dispatch", "url")
-                rcurl.log.debug_kv(o.log_file, "url", u.clone())
-                rcurl.log.debug_kv(o.log_file, "scheme", scheme.clone())
+                rcurl.log.debug_kv(o.log_file, "url", u)
+                rcurl.log.debug_kv(o.log_file, "scheme", scheme)
                 if scheme == "ftp" || scheme == "ftps" || scheme == "sftp" {
                     rcurl.log.debug(o.log_file, "dispatching to ftp handler")
-                    rcurl.ftpcmd.run(o, u.clone())
+                    rcurl.ftpcmd.run(o, u)
                 } else {
                     rcurl.log.debug(o.log_file, "dispatching to http handler")
                     rcurl.httpcmd.run(o)
@@ -25,38 +25,38 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
         },
         .Some(rcurl.cli.QuickCommand.Ping { target }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "ping")
-            rcurl.log.debug_kv(o.log_file, "target", target.clone())
+            rcurl.log.debug_kv(o.log_file, "target", target)
             rcurl.pingcmd.run(target)
         }
         .Some(rcurl.cli.QuickCommand.Disk { target }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "disk")
-            rcurl.log.debug_kv(o.log_file, "target", target.clone())
+            rcurl.log.debug_kv(o.log_file, "target", target)
             rcurl.diskcmd.run(target)
         }
         .Some(rcurl.cli.QuickCommand.Count { target }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "count")
-            rcurl.log.debug_kv(o.log_file, "target", target.clone())
+            rcurl.log.debug_kv(o.log_file, "target", target)
             rcurl.countcmd.run(target)
         }
         .Some(rcurl.cli.QuickCommand.Git { target }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "git")
-            rcurl.log.debug_kv(o.log_file, "target", target.clone())
+            rcurl.log.debug_kv(o.log_file, "target", target)
             rcurl.gitstats.run(o, target)
         }
         .Some(rcurl.cli.QuickCommand.Telnet { host, port }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "telnet")
-            rcurl.log.debug_kv(o.log_file, "host", host.clone())
+            rcurl.log.debug_kv(o.log_file, "host", host)
             rcurl.log.debug_kv(o.log_file, "port", "$port")
             rcurl.telnetcmd.run(host, port)
         }
         .Some(rcurl.cli.QuickCommand.Ns { domain }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "ns")
-            rcurl.log.debug_kv(o.log_file, "domain", domain.clone())
+            rcurl.log.debug_kv(o.log_file, "domain", domain)
             rcurl.dnscmd.run(domain)
         }
         .Some(rcurl.cli.QuickCommand.Whois { target }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "whois")
-            rcurl.log.debug_kv(o.log_file, "target", target.clone())
+            rcurl.log.debug_kv(o.log_file, "target", target)
             rcurl.whoiscmd.run(o, target)
         }
         .Some(rcurl.cli.QuickCommand.Port { port, kill }) => {
@@ -73,7 +73,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
             url, concurrency, duration_ms, requests, headers, body, timeout_ms,
         }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "lt")
-            rcurl.log.debug_kv(o.log_file, "url", url.clone())
+            rcurl.log.debug_kv(o.log_file, "url", url)
             rcurl.log.debug_kv(o.log_file, "concurrency", "$concurrency")
             rcurl.log.debug_kv(o.log_file, "requests", "$requests")
             rcurl.log.debug_kv(o.log_file, "timeout_ms", "$timeout_ms")
@@ -81,14 +81,14 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
         }
         .Some(rcurl.cli.QuickCommand.Clean { target, yes }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "clean")
-            rcurl.log.debug_kv(o.log_file, "target", target.clone())
+            rcurl.log.debug_kv(o.log_file, "target", target)
             rcurl.log.debug_kv(o.log_file, "yes", "$yes")
             rcurl.cleancmd.run(target, yes)
         }
         .Some(rcurl.cli.QuickCommand.Pull { keyword, target, dry_run, jobs }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "pull")
-            rcurl.log.debug_kv(o.log_file, "keyword", keyword.clone())
-            rcurl.log.debug_kv(o.log_file, "target", target.clone())
+            rcurl.log.debug_kv(o.log_file, "keyword", keyword)
+            rcurl.log.debug_kv(o.log_file, "target", target)
             rcurl.log.debug_kv(o.log_file, "dry_run", "$dry_run")
             rcurl.log.debug_kv(o.log_file, "jobs", "$jobs")
             rcurl.pullcmd.run(keyword, target, dry_run, jobs)

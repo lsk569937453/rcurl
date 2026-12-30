@@ -151,14 +151,12 @@ priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, 
     for resp in responses {
         latencies.push(resp.time_ns)
         sum += resp.time_ns
-        let found = false
-        for i in 0..status_codes.len() {
+        let found = for i in 0..status_codes.len() {
             if status_codes[i].0 == resp.status {
                 status_codes[i].1 += 1
-                found = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !found {
             status_codes.push((resp.status, 1))
         }
@@ -242,18 +240,24 @@ pub fn run(
         total_ms: timeout_ms,
         idle_ms: timeout_ms,
     }
-    let template = http.ClientRequest.new(method, url.clone()).with_timeout(timeout)
+    let template = http.ClientRequest.new(method, url).with_timeout(timeout)
     if body_bytes is .Some(_) {
-        template = try { template.with_header("Content-Type", "application/x-www-form-urlencoded")? } catch { _ => {
-            rcurl.common.errln("An error occurred:\ninvalid Content-Type header")
-            return 1
-        } }
+        template = match (try template.with_header("Content-Type", "application/x-www-form-urlencoded")) {
+            .Ok(template) => template,
+            .Err(_) => {
+                rcurl.common.errln("An error occurred:\ninvalid Content-Type header")
+                return 1
+            },
+        }
     }
     for pair in headers {
-        template = try { template.with_header(pair.0, pair.1)? } catch { _ => {
-            rcurl.common.errln("An error occurred:\nheader error: invalid header")
-            return 1
-        } }
+        template = match (try template.with_header(pair.0, pair.1)) {
+            .Ok(template) => template,
+            .Err(_) => {
+                rcurl.common.errln("An error occurred:\nheader error: invalid header")
+                return 1
+            },
+        }
     }
     if body_bytes is .Some(_) {
         let bytes: Vec<u8> = body_bytes.clone() ?? Vec.new<u8>()

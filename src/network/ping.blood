@@ -23,7 +23,7 @@ pub fn run(host: str) -> u8 needs { std.sys.Host } {
 
     for _ in 0..COUNT {
         let timer = std.time.Timer.start()
-        let result = rcurl.net.connect_host(host.clone(), TCP_PORT, 1000)
+        let result = rcurl.net.connect_host(host, TCP_PORT, 1000)
         let ms = timer.elapsed_ms()
         let replied = false
         match result {
