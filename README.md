@@ -1,7 +1,7 @@
 # rcurl
 
 `rcurl` is a command-line tool for transferring data with URLs, inspired by cURL, implemented in
-[Blood](https://github.com/anomalyco/blood) (v0.0.27). The repository is a Blood workspace rooted at
+[Blood](https://github.com/anomalyco/blood) (v0.0.28). The repository is a Blood workspace rooted at
 `workspace.blood`.
 
 ## Layout
@@ -10,7 +10,7 @@
 |---|---|
 | `workspace.blood` | Workspace root (`rcurl` package plus cross-package grants) |
 | `package.blood` | The `rcurl` package manifest (`entry: rcurl.main`, deps and FFI/caps) |
-| `package.lock` | Pins the first-party Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.27 |
+| `package.lock` | Pins the first-party Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.28 |
 | `src/` | Source code (namespace `rcurl.*`), grouped by module (see the tree below) |
 | `tests/` | Unit tests (`*_tests.blood`, namespace `rcurl.tests`), kept out of `src/` |
 | `scripts/build-blood.ps1` | Check + test + lint + build helper |
@@ -45,7 +45,7 @@ on-disk paths, so moving a file between folders does not change its API. Tests l
 
 ## Build, test and lint
 
-The workspace needs Blood 0.0.27 and Clang 16+ (for example the SDK installs under
+The workspace needs Blood 0.0.28 and Clang 16+ (for example the SDK installs under
 `D:\sdk\blood` and `D:\sdk\llvm-23.1.7`). From the repository root:
 
 ```powershell
@@ -170,10 +170,7 @@ vendored packages and `std.sys`. Remaining differences:
 - On Windows the interactive picker injects the chosen command into the console input buffer
   (`WriteConsoleInputW`) instead of spawning or executing anything; it falls back to printing
   when injection is unavailable.
-- `blood lint .` reports style warnings/advice (mostly `needless_clone` on string literals and
-  a few `silent_catch`), with zero errors.
+- `blood lint .` is clean (0 findings).
 
-`blood check`, `blood test .` (21 tests) and the optimized
-`blood build rcurl.main -o dist/rcurl.exe` all succeed on Windows with Blood 0.0.27.
-`blood lint .` reports 0 errors; style warnings/advice remain and make the lint command exit
-non-zero, so `scripts/build-blood.ps1` continues to the build after reporting the lint exit code.
+`blood check`, `blood test .` (21 tests), `blood lint .` and the optimized
+`blood build rcurl.main -o dist/rcurl.exe` all succeed on Windows with Blood 0.0.28.

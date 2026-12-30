@@ -16,8 +16,8 @@ try {
     & $bloodExe test .
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & $bloodExe lint .
-    # Lint exits non-zero while style warnings remain; the build below is the gate.
-    Write-Output "blood lint finished with exit code $LASTEXITCODE (style warnings are reported above)"
+    # Lint is reported for information; the build below is the final gate.
+    Write-Output "blood lint finished with exit code $LASTEXITCODE"
     $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force $dist | Out-Null
     & $bloodExe build rcurl.main -o (Join-Path $dist 'rcurl.exe')
