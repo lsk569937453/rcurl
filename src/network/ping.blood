@@ -2,8 +2,11 @@ namespace rcurl.pingcmd
 
 pub const COUNT: u64 = 4
 pub const PAYLOAD: u64 = 32
+pub const TCP_PORT: u16 = 80
 
-/// Sends four 32-byte echo requests through the system ping utility and reports rcurl-style stats.
+/// Probes reachability with a plain TCP connect (port 80) and reports rcurl-style stats.
+/// Replaces the previous calls to the system `ping` utility; a refused connection still counts
+/// as a reply because the host answered the SYN.
 pub fn run(host: str) -> u8 needs { std.sys.Host } {
     let ip: str = match rcurl.net.resolve_first(host) {
         .Ok(v) => v,
@@ -15,35 +18,28 @@ pub fn run(host: str) -> u8 needs { std.sys.Host } {
     }
     rcurl.common.outln("Pinging $host [$ip] with $PAYLOAD bytes of data:")
 
-    let is_windows = std.os.target() is .Windows
     let rtts: Vec<u64> = []
     let received: u64 = 0
 
     for _ in 0..COUNT {
-        let args: Vec<str> = []
-        if is_windows {
-            args.push("-n")
-            args.push("1")
-            args.push("-w")
-            args.push("1000")
-            args.push("-l")
-            args.push("32")
-        } else {
-            args.push("-c")
-            args.push("1")
-            args.push("-W")
-            args.push("2")
-            args.push("-s")
-            args.push("32")
-        }
-        args.push(host.clone())
         let timer = std.time.Timer.start()
-        let ok = match rcurl.common.run_capture("ping", args) {
-            .Ok(out) => rcurl.common.exit_ok(out),
-            .Err(_) => false,
-        }
+        let result = rcurl.net.connect_host(host.clone(), TCP_PORT, 1000)
         let ms = timer.elapsed_ms()
-        if ok {
+        let replied = false
+        match result {
+            .Ok(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                replied = true
+            }
+            .Err(message) => {
+                // A refused/reset connection means the host sent a TCP reply: it is reachable.
+                let low: str = rcurl.common.lower(message)
+                if ms < 1000 && (low.contains("refused") || low.contains("reset")) {
+                    replied = true
+                }
+            }
+        }
+        if replied {
             received += 1
             rtts.push(ms)
             rcurl.common.outln("Reply from $ip: bytes=$PAYLOAD time=${ms}ms")

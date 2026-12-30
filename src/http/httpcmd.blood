@@ -397,7 +397,7 @@ pub fn proxy_applies(o: rcurl.cli.CliOptions, url: str) -> bool needs { std.sys.
 }
 
 /// Executes the HTTP request flow.
-pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.sys.Clock, http.Client } {
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.sys.Clock, http.Client, tls.Tls } {
     let url: str = match o.url {
         .Some(u) => u.clone(),
         .None => {

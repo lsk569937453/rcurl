@@ -1,0 +1,285 @@
+namespace rcurl.tlsnet
+
+/// A blocking byte stream that is either plain TCP or TLS 1.3 over TCP.
+/// `buf` holds bytes already read from the stream that the caller has not consumed yet.
+pub linear struct Conn {
+    priv fd: Option<std.os.Fd>,
+    priv stream: Option<tls.io.Stream>,
+    priv buf: std.bytes.Bytes,
+    priv eof: bool,
+    priv broken: bool,
+}
+
+priv fn make_seed() -> Result<[u8; 32], str> needs { std.sys.Random } {
+    let v: Vec<u8> = std.sys.Random.bytes(32) catch { _ => return .Err("cannot obtain randomness") }
+    let out: [u8; 32] = [0; 32]
+    let i: u64 = 0
+    while i < 32 && i < v.len() {
+        out[i] = v[i]
+        i += 1
+    }
+    .Ok(out)
+}
+
+/// Loads the operating system trust store.
+pub fn system_roots() -> Result<tls.TrustStore, str> needs { std.sys.TlsRoots } {
+    let r = tls.TrustStore.system() catch { _ => return .Err("cannot load system trust store") }
+    .Ok(r)
+}
+
+/// Loads trust anchors from a PEM file (`-c/--cacert`).
+pub fn roots_from_pem_file(path: str) -> Result<tls.TrustStore, str> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = std.sys.Fs.read(path) catch { _ => return .Err("cannot read certificate file: $path") }
+    let r = tls.TrustStore.from_pem(bytes.view_of()) catch { _ => return .Err("invalid PEM certificate file: $path") }
+    .Ok(r)
+}
+
+priv fn put_stream(mut c: Conn, move s: tls.io.Stream) needs { std.sys.Net, tls.Tls } {
+    let stale = std.mem.replace<Option<tls.io.Stream>>(mut c.stream, .Some(move s))
+    match move stale {
+        .Some(old) => old.close(),
+        .None => (),
+    }
+}
+
+pub fn connect_plain(host: str, port: u16) -> Result<Conn, str> needs { std.sys.Host } {
+    let fd = rcurl.net.connect_host(host, port, 30_000)?
+    std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+    .Ok(Conn { fd: .Some(fd), stream: .None, buf: std.bytes.Bytes.new(), eof: false, broken: false })
+}
+
+/// Wraps an already-connected plain TCP socket.
+pub fn plain_from_fd(move fd: std.os.Fd) -> Conn needs { std.sys.Net } {
+    std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+    Conn { fd: .Some(move fd), stream: .None, buf: std.bytes.Bytes.new(), eof: false, broken: false }
+}
+
+/// Runs a TLS 1.3 client handshake over an already-connected socket.
+pub fn wrap_tls(move fd: std.os.Fd, host: str, roots: tls.TrustStore, alpn: Vec<str>) -> Result<Conn, str> needs { std.sys.Host, tls.Tls } {
+    std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+    let name = tls.ServerName.parse(host) catch { _ => {
+        std.sys.Net.close_quiet(move fd)
+        return .Err("invalid server name: $host")
+    } }
+    let cfg = tls.ClientConfig { server_name: name, roots: roots.clone(), alpn: alpn.clone(), sig_schemes: [], groups: [] }
+    let seed = match make_seed() {
+        .Ok(v) => v,
+        .Err(e) => {
+            std.sys.Net.close_quiet(move fd)
+            return .Err(e)
+        }
+    }
+    let now = std.sys.Clock.wall()
+    let hs = tls.io.Handshake.client_manual(move cfg, move fd, seed, now) catch { _ => return .Err("TLS handshake cannot start") }
+    let cur = hs
+    loop {
+        let step = cur.advance() catch { _ => return .Err("TLS handshake failed") }
+        match step {
+            .Waiting { hs: next } => {
+                cur = next
+                rcurl.net.sleep_ms(1)
+            }
+            .Open { stream } => {
+                return .Ok(Conn { fd: .None, stream: .Some(move stream), buf: std.bytes.Bytes.new(), eof: false, broken: false })
+            }
+        }
+    }
+}
+
+/// Connects a TCP socket and completes a TLS 1.3 handshake.
+pub fn connect_tls(host: str, port: u16, roots: tls.TrustStore, alpn: Vec<str>) -> Result<Conn, str> needs { std.sys.Host, tls.Tls } {
+    let fd = rcurl.net.connect_host(host, port, 30_000)?
+    wrap_tls(move fd, host, roots, alpn)
+}
+
+
+/// Upgrades an already-connected plain TCP connection to TLS 1.3 (e.g. after HTTP CONNECT).
+pub fn upgrade_tls(move c: Conn, host: str, roots: tls.TrustStore, alpn: Vec<str>) -> Result<Conn, str> needs { std.sys.Host, tls.Tls } {
+    let Conn { fd, stream, buf, eof: _, broken: _ } = c
+    let _ = buf
+    if move stream is .Some(s) {
+        s.close()
+    }
+    match move fd {
+        .Some(f) => wrap_tls(move f, host, roots, alpn),
+        .None => .Err("connection is not plain TCP"),
+    }
+}
+
+/// Writes every byte of `data` to the connection.
+pub fn write_all(mut c: Conn, data: [u8]) -> Result<(), str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
+    if c.broken {
+        return .Err("connection is closed")
+    }
+    let taken = std.mem.replace<Option<tls.io.Stream>>(mut c.stream, .None)
+    if move taken is .Some(s0) {
+        let s = s0
+        let at: u64 = 0
+        while at < data.len() {
+            let res = s.write(data[at..])
+            s = res.0
+            match res.1 {
+                .Moved { n } => {
+                    at += n
+                }
+                .Blocked => {
+                    rcurl.net.sleep_ms(1)
+                }
+                .Failed { error: _ } => {
+                    c.broken = true
+                    s.close()
+                    return .Err("TLS write failed")
+                }
+                .Ended => {
+                    c.broken = true
+                    s.close()
+                    return .Err("TLS connection closed")
+                }
+            }
+        }
+        put_stream(mut c, move s)
+        return .Ok(())
+    }
+    let taken_fd = std.mem.replace<Option<std.os.Fd>>(mut c.fd, .None)
+    if move taken_fd is .Some(fd) {
+        std.sys.Net.send(fd, data) catch { _ => {
+            std.sys.Net.close_quiet(move fd)
+            c.broken = true
+            return .Err("send failed")
+        } }
+        let stale = std.mem.replace<Option<std.os.Fd>>(mut c.fd, .Some(move fd))
+        match move stale {
+            .Some(old_fd) => std.sys.Net.close_quiet(move old_fd),
+            .None => (),
+        }
+        return .Ok(())
+    }
+    c.broken = true
+    .Err("connection is closed")
+}
+
+/// Reads at most `max` bytes into the internal buffer; returns the number of bytes added.
+pub fn fill(mut c: Conn, max: u64) -> Result<u64, str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
+    if c.eof || c.broken {
+        return .Ok(0)
+    }
+    let taken = std.mem.replace<Option<tls.io.Stream>>(mut c.stream, .None)
+    if move taken is .Some(s0) {
+        let s = s0
+        let tmp = std.bytes.Bytes.new()
+        loop {
+            let res = s.read(mut tmp)
+            s = res.0
+            match res.1 {
+                .Moved { n: _ } => {
+                    let got: [u8] = tmp.view_of()
+                    let count: u64 = got.len()
+                    c.buf.push_bytes(got)
+                    put_stream(mut c, move s)
+                    return .Ok(count)
+                }
+                .Blocked => {
+                    rcurl.net.sleep_ms(1)
+                }
+                .Ended => {
+                    c.eof = true
+                    s.close()
+                    return .Ok(0)
+                }
+                .Failed { error: _ } => {
+                    c.broken = true
+                    c.eof = true
+                    s.close()
+                    return .Err("TLS read failed")
+                }
+            }
+        }
+    }
+    let taken_fd = std.mem.replace<Option<std.os.Fd>>(mut c.fd, .None)
+    if move taken_fd is .Some(fd) {
+        let n = std.sys.Net.recv_upto(fd, mut c.buf, max) catch { _ => {
+            std.sys.Net.close_quiet(move fd)
+            c.broken = true
+            c.eof = true
+            return .Err("recv failed")
+        } }
+        let stale = std.mem.replace<Option<std.os.Fd>>(mut c.fd, .Some(move fd))
+        match move stale {
+            .Some(old_fd) => std.sys.Net.close_quiet(move old_fd),
+            .None => (),
+        }
+        if n == 0 {
+            c.eof = true
+        }
+        return .Ok(n)
+    }
+    c.broken = true
+    c.eof = true
+    .Err("connection is closed")
+}
+
+/// Reads one CRLF- or LF-terminated line; `.None` on EOF before any byte.
+pub fn read_line(mut c: Conn) -> Result<Option<str>, str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
+    loop {
+        let view: [u8] = c.buf.view_of()
+        let i: u64 = 0
+        while i < view.len() {
+            if view[i] == '\n' {
+                let end: u64 = if i > 0 && view[i - 1] == '\r' { i - 1 } else { i }
+                let line: str = std.text.from_utf8_lossy(view[0..end])
+                let consume_n: u64 = i + 1
+                c.buf.consume(consume_n)
+                return .Ok(.Some(line))
+            }
+            i += 1
+        }
+        if c.eof {
+            if c.buf.len() == 0 {
+                return .Ok(.None)
+            }
+            let text: str = std.text.from_utf8_lossy(c.buf.view_of())
+            c.buf.clear()
+            return .Ok(.Some(text))
+        }
+        let n = fill(mut c, 4096)?
+        if n == 0 && c.buf.len() == 0 {
+            return .Ok(.None)
+        }
+    }
+}
+
+/// Reads exactly `n` bytes from the connection.
+pub fn read_exact(mut c: Conn, n: u64) -> Result<Vec<u8>, str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
+    while c.buf.len() < n {
+        if c.eof {
+            return .Err("connection closed before all data arrived")
+        }
+        let _ = fill(mut c, 16384)?
+    }
+    let view: [u8] = c.buf.view_of()
+    let out: Vec<u8> = view[0..n].to_vec()
+    c.buf.consume(n)
+    .Ok(out)
+}
+
+/// Reads until the peer closes the connection.
+pub fn read_to_eof(mut c: Conn) -> Result<Vec<u8>, str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
+    while !c.eof && !c.broken {
+        let _ = fill(mut c, 16384)?
+    }
+    let out: Vec<u8> = c.buf.view_of().to_vec()
+    c.buf.clear()
+    .Ok(out)
+}
+
+/// Closes the socket and discards buffered bytes.
+pub fn close(move c: Conn) needs { std.sys.Net, tls.Tls } {
+    let Conn { fd, stream, buf, eof: _, broken: _ } = c
+    let _ = buf
+    if move fd is .Some(f) {
+        std.sys.Net.close_quiet(move f)
+    }
+    if move stream is .Some(s) {
+        s.close()
+    }
+}

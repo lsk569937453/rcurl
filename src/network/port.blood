@@ -8,162 +8,235 @@ pub struct PortInfo {
     pub pid: u32,
 }
 
-priv fn split_hostport(text: str) -> Option<(str, u16)> {
-    let colon: u64 = std.text.rfind(text, ":") ?? std.u64.MAX
-    if colon == std.u64.MAX {
-        return .None
-    }
-    let port_text = text[colon + 1..]
-    let port: u64 = match rcurl.common.parse_u64(port_text) {
-        .Some(v) => v,
-        .None => return .None,
-    }
-    if port > 65535 {
-        return .None
-    }
-    let raw_addr: str = text[0..colon].clone()
-    let addr: str = if raw_addr.starts_with("[") && raw_addr.ends_with("]") && raw_addr.len() >= 2 {
-        raw_addr[1..raw_addr.len() - 1].clone()
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
     } else {
-        raw_addr
+        .None
     }
-    .Some((addr, port.to_u16()))
 }
 
-priv fn list_windows() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
-    let args: Vec<str> = rcurl.common.strs(["-ano"])
-    let out: std.sys.Output = rcurl.common.run_capture("netstat", args)?
-    let ports: Vec<PortInfo> = []
-    let lines: Vec<str> = out.stdout.lines()
-    for raw in lines {
-        let line: str = raw.trim().clone()
-        if line.len() == 0 {
-            continue
-        }
-        let parts: Vec<str> = std.text.split_whitespace(line)
-        if parts.len() < 4 {
-            continue
-        }
-        let proto: str = rcurl.common.lower(parts[0])
-        if proto == "tcp" {
-            if parts.len() < 5 {
-                continue
-            }
-            let state: str = parts[3].clone()
-            if state != "LISTENING" {
-                continue
-            }
-            match split_hostport(parts[1]) {
-                .Some((addr, port)) => {
-                    if port > 0 {
-                        let pid: u64 = rcurl.common.parse_u64(parts[4]) ?? 0
-                        ports.push(PortInfo {
-                            protocol: "TCP",
-                            local_address: addr,
-                            local_port: port,
-                            state: state.clone(),
-                            pid: pid.to_u32(),
-                        })
-                    }
-                }
-                .None => (),
-            }
-        } else if proto == "udp" {
-            match split_hostport(parts[1]) {
-                .Some((addr, port)) => {
-                    if port > 0 {
-                        let pid: u64 = rcurl.common.parse_u64(parts[3]) ?? 0
-                        ports.push(PortInfo {
-                            protocol: "UDP",
-                            local_address: addr,
-                            local_port: port,
-                            state: "LISTENING",
-                            pid: pid.to_u32(),
-                        })
-                    }
-                }
-                .None => (),
-            }
-        }
+priv fn parse_hex_u64(s: str) -> Option<u64> {
+    if s.len() == 0 {
+        return .None
     }
-    .Ok(ports)
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let d: u8 = match hex_val(s.byte(i)) {
+            .Some(v2) => v2,
+            .None => return .None,
+        }
+        v = v * 16 + d.to_u64()
+        i += 1
+    }
+    .Some(v)
 }
 
-priv fn ss_pid(line: str) -> u32 {
-    let at: u64 = line.find("pid=") ?? std.u64.MAX
-    if at == std.u64.MAX {
-        return 0
+priv fn parse_hex_bytes(hex: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if hex.len() % 2 != 0 {
+        return out
     }
-    let rest: str = line[at + 4..].clone()
-    let end: u64 = 0
-    while end < rest.len() {
-        let b = rest.byte(end)
+    let i: u64 = 0
+    while i + 1 < hex.len() {
+        let hi: u8 = match hex_val(hex.byte(i)) {
+            .Some(v) => v,
+            .None => return out,
+        }
+        let lo: u8 = match hex_val(hex.byte(i + 1)) {
+            .Some(v) => v,
+            .None => return out,
+        }
+        out.push(hi * 16 + lo)
+        i += 2
+    }
+    out
+}
+
+priv fn decode_ipv4(hex: str) -> str {
+    let bytes = parse_hex_bytes(hex.clone())
+    if bytes.len() != 4 {
+        return hex.clone()
+    }
+    "${bytes[3]}.${bytes[2]}.${bytes[1]}.${bytes[0]}"
+}
+
+priv fn hex_digit(d: u32) -> str {
+    let digits = "0123456789abcdef"
+    let idx: u64 = d.to_u64()
+    digits[idx..idx + 1].clone()
+}
+
+priv fn hex4(v: u32) -> str {
+    let s = ""
+    s.push(hex_digit((v / 4096) % 16))
+    s.push(hex_digit((v / 256) % 16))
+    s.push(hex_digit((v / 16) % 16))
+    s.push(hex_digit(v % 16))
+    s
+}
+
+priv fn decode_ipv6(hex: str) -> str {
+    if hex.len() != 32 {
+        return hex.clone()
+    }
+    let bytes = parse_hex_bytes(hex)
+    if bytes.len() != 16 {
+        return hex.clone()
+    }
+    let out = ""
+    for g in 0..4 {
+        let i: u64 = g * 4
+        let b0: u32 = bytes[i].to_u32()
+        let b1: u32 = bytes[i + 1].to_u32()
+        let b2: u32 = bytes[i + 2].to_u32()
+        let b3: u32 = bytes[i + 3].to_u32()
+        if g > 0 {
+            out.push(":")
+        }
+        out.push(hex4(b3 * 256 + b2))
+        out.push(":")
+        out.push(hex4(b1 * 256 + b0))
+    }
+    out
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
         if b < '0' || b > '9' {
-            break
+            return false
         }
-        end += 1
+        i += 1
     }
-    if end == 0 {
-        return 0
-    }
-    let digits = rest[0..end]
-    (rcurl.common.parse_u64(digits) ?? 0).to_u32()
+    true
 }
 
-priv fn list_ss() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
-    let args: Vec<str> = rcurl.common.strs(["-H", "-lntup"])
-    let out: std.sys.Output = rcurl.common.run_capture("ss", args)?
-    let ports: Vec<PortInfo> = []
-    let lines: Vec<str> = out.stdout.lines()
-    for raw in lines {
+priv fn socket_inode_of(link: str) -> Option<str> {
+    let at: u64 = link.find("socket:[") ?? std.u64.MAX
+    if at == std.u64.MAX {
+        return .None
+    }
+    let rest: str = link[at + 8..].clone()
+    let close: u64 = rest.find("]") ?? std.u64.MAX
+    if close == std.u64.MAX {
+        return .None
+    }
+    .Some(rest[0..close].clone())
+}
+
+/// Maps socket inodes to owning PIDs by scanning `/proc/<pid>/fd/*` symlinks.
+priv fn inode_pid_map() -> std.Map<str, u32> needs { std.sys.Fs } {
+    let map: std.Map<str, u32> = std.Map.new()
+    let procs: Vec<std.sys.DirEntry> = std.sys.Fs.list("/proc") catch { _ => return map }
+    for pe in procs {
+        let pname: str = pe.name.clone()
+        if !is_all_digits(pname.clone()) {
+            continue
+        }
+        let pid: u64 = rcurl.common.parse_u64(pname.clone()) ?? 0
+        let fd_dir = "/proc/${pname}/fd"
+        let fds: Vec<std.sys.DirEntry> = std.sys.Fs.list(fd_dir) catch { _ => continue }
+        for fe in fds {
+            let link_path = "/proc/${pname}/fd/${fe.name}"
+            let target: str = std.sys.Fs.read_link(link_path) catch { _ => continue }
+            match socket_inode_of(target) {
+                .Some(ino) => {
+                    if !map.contains(ino.clone()) {
+                        map.insert(ino, pid.to_u32())
+                    }
+                }
+                .None => (),
+            }
+        }
+    }
+    map
+}
+
+priv fn parse_proc_net(path: str, proto: str, ipv6: bool, listeners_only: bool, inodes: std.Map<str, u32>, mut out: Vec<PortInfo>) needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(path) catch { _ => return }
+    let first = true
+    for raw in text.lines() {
+        if first {
+            first = false
+            continue
+        }
         let line: str = raw.trim().clone()
         if line.len() == 0 {
             continue
         }
         let parts: Vec<str> = std.text.split_whitespace(line)
-        if parts.len() < 5 {
+        if parts.len() < 10 {
             continue
         }
-        let netid: str = rcurl.common.lower(parts[0])
-        let state: str = parts[1].clone()
-        if netid == "tcp" && state != "LISTEN" {
+        let local: str = parts[1].clone()
+        let state_hex: str = parts[3].clone()
+        let inode: str = parts[9].clone()
+        let is_listen = if listeners_only {
+            rcurl.common.lower(state_hex.clone()) == "0a"
+        } else {
+            rcurl.common.lower(state_hex.clone()) == "07"
+        }
+        if !is_listen {
             continue
         }
-        if netid != "tcp" && netid != "udp" {
+        let colon: u64 = local.find(":") ?? std.u64.MAX
+        if colon == std.u64.MAX {
             continue
         }
-        match split_hostport(parts[4]) {
-            .Some((addr, port)) => {
-                if port > 0 {
-                    let proto: str = if netid == "tcp" { "TCP" } else { "UDP" }
-                    let shown_state: str = if netid == "tcp" { "LISTEN" } else { "LISTENING" }
-                    ports.push(PortInfo {
-                        protocol: proto,
-                        local_address: addr,
-                        local_port: port,
-                        state: shown_state,
-                        pid: ss_pid(line),
-                    })
-                }
-            }
-            .None => (),
+        let addr_hex: str = local[0..colon].clone()
+        let port: u64 = match parse_hex_u64(local[colon + 1..].clone()) {
+            .Some(v) => v,
+            .None => continue,
         }
+        if port == 0 || port > 65535 {
+            continue
+        }
+        let addr: str = if ipv6 { decode_ipv6(addr_hex) } else { decode_ipv4(addr_hex) }
+        let pid: u32 = inodes.get_cloned(inode) ?? 0
+        let state: str = if listeners_only { "LISTEN" } else { "LISTENING" }
+        out.push(PortInfo {
+            protocol: proto.clone(),
+            local_address: addr,
+            local_port: port.to_u16(),
+            state,
+            pid,
+        })
     }
+}
+
+/// Lists listening TCP sockets and bound UDP sockets from `/proc/net/*` (Linux only).
+priv fn list_linux() -> Result<Vec<PortInfo>, str> needs { std.sys.Fs } {
+    let inodes = inode_pid_map()
+    let ports: Vec<PortInfo> = []
+    parse_proc_net("/proc/net/tcp", "TCP", false, true, inodes.clone(), mut ports)
+    parse_proc_net("/proc/net/tcp6", "TCP", true, true, inodes.clone(), mut ports)
+    parse_proc_net("/proc/net/udp", "UDP", false, false, inodes.clone(), mut ports)
+    parse_proc_net("/proc/net/udp6", "UDP", true, false, inodes.clone(), mut ports)
     .Ok(ports)
 }
 
 /// Lists listening TCP sockets and bound UDP sockets with their owning process ids.
-pub fn list_ports() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
-    if std.os.target() is .Windows {
-        list_windows()
-    } else if std.os.target() is .Linux {
-        list_ss()
+pub fn list_ports() -> Result<Vec<PortInfo>, str> needs { std.sys.Fs } {
+    if std.os.target() is .Linux {
+        list_linux()
+    } else if std.os.target() is .Windows {
+        .Err("port listing is not available on Windows in the pure-Blood build (no external commands or FFI)")
     } else {
         .Err("port listing is not supported on this platform")
     }
 }
 
-pub fn find_pid(port: u16) -> Result<Option<u32>, str> needs { std.sys.Process } {
+pub fn find_pid(port: u16) -> Result<Option<u32>, str> needs { std.sys.Fs } {
     let ports = list_ports()?
     for info in ports {
         if info.local_port == port {
@@ -173,37 +246,8 @@ pub fn find_pid(port: u16) -> Result<Option<u32>, str> needs { std.sys.Process }
     .Ok(.None)
 }
 
-pub fn process_command(pid: u32) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
-    if std.os.target() is .Windows {
-        let script = "(Get-CimInstance Win32_Process -Filter 'ProcessId=$pid').CommandLine"
-        let args: Vec<str> = rcurl.common.strs(["-NoProfile", "-NonInteractive", "-Command", script])
-        match rcurl.common.run_capture("powershell", args) {
-            .Ok(out) => {
-                let text: str = out.stdout.trim().clone()
-                if text.len() > 0 {
-                    return .Some(text)
-                }
-            }
-            .Err(_) => (),
-        }
-        let args2: Vec<str> = rcurl.common.strs(["/FI", "PID eq $pid", "/FO", "CSV", "/NH"])
-        match rcurl.common.run_capture("tasklist", args2) {
-            .Ok(out) => {
-                let text: str = out.stdout.trim().clone()
-                if text.len() > 0 {
-                    // First CSV column, without its quotes.
-                    let comma: u64 = text.find(",") ?? text.len()
-                    let name: str = text[0..comma].clone()
-                    if name.starts_with("\"") && name.ends_with("\"") && name.len() >= 2 {
-                        name = name[1..name.len() - 1].clone()
-                    }
-                    return .Some(name)
-                }
-                .None
-            }
-            .Err(_) => .None,
-        }
-    } else {
+pub fn process_command(pid: u32) -> Option<str> needs { std.sys.Fs } {
+    if std.os.target() is .Linux {
         let path = "/proc/$pid/cmdline"
         match (try std.sys.Fs.read(path)) {
             .Ok(bytes) => {
@@ -224,6 +268,8 @@ pub fn process_command(pid: u32) -> Option<str> needs { std.sys.Process, std.sys
             }
             .Err(_) => .None,
         }
+    } else {
+        .None
     }
 }
 
@@ -231,20 +277,8 @@ pub fn kill_pid(pid: u32) -> Result<(), str> needs { std.sys.Process } {
     if pid == 0 {
         return .Err("Invalid PID")
     }
-    let pid_text = "$pid"
-    if std.os.target() is .Windows {
-        let args: Vec<str> = rcurl.common.strs(["/PID", pid_text, "/F"])
-        match rcurl.common.run_capture("taskkill", args) {
-            .Ok(out) => if rcurl.common.exit_ok(out) { .Ok(()) } else { .Err("Failed to kill process: $pid") },
-            .Err(e) => .Err("Failed to run taskkill: $e"),
-        }
-    } else {
-        let args: Vec<str> = rcurl.common.strs(["-9", pid_text])
-        match rcurl.common.run_capture("kill", args) {
-            .Ok(out) => if rcurl.common.exit_ok(out) { .Ok(()) } else { .Err("Failed to kill process: $pid") },
-            .Err(e) => .Err("Failed to run kill: $e"),
-        }
-    }
+    std.sys.Process.kill(pid.to_u64(), 9) catch { _ => return .Err("Failed to kill process: $pid") }
+    .Ok(())
 }
 
 pub fn display_all(mut info: Vec<PortInfo>) needs { std.sys.Stdio } {
@@ -281,7 +315,7 @@ pub fn display_all(mut info: Vec<PortInfo>) needs { std.sys.Stdio } {
     rcurl.common.outln("Total: ${info.len()} listening port(s)")
 }
 
-pub fn display_result(port: u16, pid: Option<u32>) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+pub fn display_result(port: u16, pid: Option<u32>) needs { std.sys.Fs, std.sys.Stdio } {
     match pid {
         .Some(p) => if p > 0 {
             rcurl.common.outln("Port $port is in use by process ID: $p")

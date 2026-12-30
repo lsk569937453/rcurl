@@ -25,9 +25,9 @@
 │  ├─ main.blood            # entry point (rcurl.main)
 │  ├─ app/                  # dispatch and interactive history picker
 │  ├─ cli/                  # argument parsing, options, help text
-│  ├─ core/                 # shared helpers: formatting, paths, TCP connect/IO, proxy
+│  ├─ core/                 # shared helpers: formatting, paths, TCP connect/IO, TLS stream, proxy
 │  ├─ history/              # history storage and command reconstruction
-│  ├─ http/                 # HTTP/HTTPS flow, curl fallback, TLS/cert info
+│  ├─ http/                 # HTTP/HTTPS flow, native fallback client, TLS/cert info
 │  ├─ network/              # ping, dns, whois, port, telnet, ftp
 │  ├─ git/                  # git statistics (report + embedded HTML template), pull
 │  ├─ fs/                   # disk, count, clean
@@ -78,6 +78,10 @@ formats are ported from the Rust implementation:
   `-o` file output and UTF-8 body printing with the same binary-output warnings.
   Uses the Blood `http` package client (`http.ClientFetch` with HTTP and private addresses
   enabled). TLS verification uses the system trust store through `std.sys.TlsRoots`.
+  Paths the package client does not expose (custom CA file `-c`, non-standard HTTP methods,
+  HTTP(S) proxy environment variables) run through the native fallback in
+  `src/http/external.blood`, which builds HTTP/1.1 requests over `rcurl.tlsnet` (plain TCP or
+  TLS 1.3 via the vendored `tls` package) instead of shelling out to `curl`.
 - **History** – `~/.rcurl/rcurl.req` (pretty JSON), deduplicated newest-first, with the same
   canonical command reconstruction (including quote escaping and default-value elision).
 - **Interactive mode** – full-screen history picker built with the Blood `tui` package
@@ -95,22 +99,27 @@ formats are ported from the Rust implementation:
   supports `--dry-run`, `-j N` (parallel `git pull --no-edit` with captured output via
   `par_map`, `GIT_TERMINAL_PROMPT=0`) and serial `-j 1` with inherited stdio, classifies common
   git failures, and prints the same summary/failure/skip/manual-command blocks.
-- **`git`** – collects repository data with `git` (log/diff-tree/ls-tree/tag/cat-file`),
+- **`git`** – collects repository data with the vendored pure-Blood `git` package
+  (object store, commit/tree/tag parsing, rev walk and tree/blob diffs; no `git` subprocess),
   reproduces the statistics model (`git_base_info`, commit histograms, author totals and monthly
   / yearly champions, file extension stats, cumulative LOC series per day and directory, tag
   stats) and embeds it in the same HTML template with ECharts. Report fields and chart data
   shapes match the original JSON model.
-- **`ftp`** – a small native FTP client (EPSV with PASV fallback, USER/PASS, CWD, TYPE I,
+- **`ftp`** – a native FTP/FTPS client (EPSV with PASV fallback, USER/PASS, CWD, TYPE I,
   LIST/STOR, SITE quote, `-u` credentials, `-T` upload, `-o`, byte range slicing over the
-  listing output) implemented directly on TCP sockets.
+  listing output) implemented directly on TCP sockets; `ftps://` uses explicit TLS
+  (`AUTH TLS`, `PBSZ 0`, `PROT P` with TLS on both control and data channels) through
+  `rcurl.tlsnet`. `sftp://` is reported as unsupported.
 - **`telnet`** – connects, prints the banner, relays typed lines (CRLF terminated) and server
   output, answers DO/WILL with WONT/DONT and consumes subnegotiations.
-- **`port`** – parses `netstat -ano` on Windows or `ss -H -lntup` on Linux; finds/kills the
-  owning process (PowerShell CIM command line with a `tasklist` fallback, or `/proc/<pid>/cmdline`).
+- **`port`** – on Linux parses `/proc/net/tcp{,6}` and `/proc/net/udp{,6}` directly, maps
+  socket inodes to PIDs via `/proc/<pid>/fd`, reads `/proc/<pid>/cmdline`, and kills with
+  `std.sys.Process.kill`; on Windows it reports that listing is unavailable in the pure-Blood
+  build (no `netstat`/`powershell`/`tasklist`/`taskkill`).
 - **`whois`** – TCP port 43 against the same TLD -> server table as the Rust version.
 - **`ns`** – system DNS A lookup with the dig-like text format.
-- **`ping`** – sends four 32-byte echo requests through the system `ping` utility and prints the
-  rcurl statistics block.
+- **`ping`** – probes the host with four TCP connects to port 80 (refused/reset counts as a
+  reply since the host answered) and prints the rcurl statistics block; no `ping` utility.
 - **`disk`** – per-entry recursive sizes for directories, formatted table, elapsed time.
 - **`count`** – `.gitignore`-aware walk (vendored `walk`), extension aggregation, binary and
   UTF-8 validation, byte-for-byte line counting semantics.
@@ -120,34 +129,41 @@ formats are ported from the Rust implementation:
 
 ## Deliberate differences and limitations
 
-Blood 0.0.27's `http` package and the available system tools constrain a few corners:
+With one exception (`rcurl pull`, which still runs `git`), rcurl does not spawn any external
+command (`curl`, `openssl`, `ping`, `netstat`/`ss`, `powershell`/`tasklist`, shell helpers):
+network transports, TLS, git analysis and port inspection are implemented in Blood using the
+vendored packages and `std.sys`. Remaining differences:
 
 - **`--http2` / `--http2-prior-knowledge`** are accepted, but requests currently fall back to
-  HTTP/1.1 with a warning: `http.ClientFetch` talks HTTP/1.1 and the bundled Windows `curl` on
-  the build machine has no HTTP/2 support.
-- **`-k` (insecure), `-c` (custom CA file), proxy environment variables, and non-standard HTTP
-  methods** are executed through the system `curl` (with equivalent options) because the Blood
-  HTTP client has no switch for skipping certificate validation, custom trust roots, proxies or
-  arbitrary method tokens. `--time`/`-v` output in that fallback is `curl`-shaped.
-- **`ftps://` and `sftp://`** are delegated to `curl` as well (the original routed SFTP through
-  the FTP code path anyway).
-- **`--tls-info`, `--cert-info`, `--tls-info-json`, `--cert-info-json`** use the system `openssl
-  s_client` / `openssl x509` to gather the session and certificate fields (the Blood `tls`
-  package does not expose negotiated version/cipher or the peer chain).
-- The **`git` collector shells out to `git`** but batches its work: all per-commit numstat
-  data comes from a single `git log --numstat --no-renames --diff-merges=first-parent` call
-  (merges diff against their first parent; the root commit is included), tag intervals come
-  from a single `git log` graph fetch computed in memory (falling back to one `git log` per
-  tag only if that batched call fails), and HEAD blob line counts are scanned with
-  `std.bytes.count_byte`. Line totals are equivalent, while a pure rename is counted as a
-  delete plus an add per file. Commit timestamps are the committer time (`%ct`) and authors
-  come from the author name (`%an`), matching the Rust model; author tie ordering is made
-  deterministic by name. Phase progress lines (`Collecting commits...`, `Analyzing HEAD
-  tree...`, `Analyzing tags...`) are printed as the analysis advances.
+  HTTP/1.1 with a warning: `http.ClientFetch` talks HTTP/1.1.
+- **`-k` (insecure TLS)** is rejected on `https://` and `ftps://` with a clear error: the
+  vendored `tls` package exposes no switch to disable certificate verification (the fallback
+  client and FTPS use `tls.ClientConfig` with verified trust roots).
+- **`-c` (custom CA file), proxy environment variables and non-standard HTTP methods** are
+  handled by the native fallback client (`src/http/external.blood`): HTTP/1.1 over plain TCP
+  or TLS 1.3 (including `CONNECT` tunnels for HTTPS proxies and absolute-form requests for
+  plain HTTP proxies), with chunked, `Content-Length` and read-to-EOF response bodies.
+- **`ftps://`** is implemented with explicit TLS (`AUTH TLS`, `PBSZ 0`, `PROT P`, TLS on the
+  data connection); **`sftp://`** reports that it is unsupported (no SSH implementation).
+- **`--tls-info`, `--cert-info`, `--tls-info-json`, `--cert-info-json`** complete a real
+  TLS 1.3 handshake with the vendored `tls` package and report the negotiated version, cipher
+  suite, chain length and certificate `not_after`. Subject, issuer, serial, SANs, key size and
+  signature fields are not exposed by `tls.PeerInfo`, so the text output only shows
+  "Number of Certificates" and "Valid To", and the JSON fields are empty strings / `null`
+  (plus `chain_length`).
+- **`git`** stats are computed in Blood from the repository's object database (no `git`
+  subprocess). Line totals match the original numstat model (binary detection on the first
+  8000 bytes; text lines count `\n` plus a final unterminated line), with two small
+  differences: a pure rename counts as delete + add per file, and commit ordering ties use the
+  author name deterministically. Committer time and author name match the Rust model.
 - **`telnet`** is a simpler line-oriented client (not a full telnet option state machine).
 - **FTP** requires a password (from `-u user:pass` or the URL), matching the Rust flow; pass
   `-u anonymous:` for anonymous servers.
-- **`ping`** dispatches the system `ping` once per packet instead of raw ICMP sockets.
+- **`ping`** is a TCP connect probe on port 80 rather than ICMP echo (no raw sockets); the
+  output keeps the rcurl statistics layout.
+- **`port`** is only available on Linux (read from `/proc`); on Windows it prints an error
+  explaining that listing is unavailable in the pure-Blood build. The `--kill` path uses
+  `std.sys.Process.kill`.
 - On Windows the interactive picker prints the chosen command instead of injecting console input
   events.
 - `blood lint .` reports style warnings/advice (mostly `needless_clone` on string literals and

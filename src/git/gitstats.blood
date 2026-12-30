@@ -177,8 +177,32 @@ priv fn iso_week(dt: std.time.DateTime) -> (i32, u32) {
     (iso_year, w)
 }
 
-priv fn git_do(args: Vec<str>) -> Result<std.sys.Output, str> needs { std.sys.Process } {
-    rcurl.common.run_capture("git", args)
+/// True when the first 8000 bytes contain a NUL byte, matching Git's binary heuristic.
+priv fn is_binary_data(data: [u8]) -> bool {
+    let n: u64 = if data.len() > 8000 { 8000 } else { data.len() }
+    let i: u64 = 0
+    while i < n {
+        if data[i] == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Lines in a blob the way `git diff --numstat` counts them.
+priv fn blob_num_lines(data: [u8]) -> i64 {
+    if data.len() == 0 {
+        return 0
+    }
+    let nl: u64 = std.bytes.count_byte(data, '\n')
+    let tail: u64 = if data[data.len() - 1] == '\n' { 0 } else { 1 }
+    (nl + tail).to_i64()
+}
+
+/// Lines in a blob the way the HEAD tree summary counts them (newline count + 1).
+priv fn blob_tree_lines(data: [u8]) -> i64 {
+    (1u64 + std.bytes.count_byte(data, '\n')).to_i64()
 }
 
 priv fn contains_str(list: Vec<str>, value: str) -> bool {
@@ -228,96 +252,121 @@ priv fn dirs_of(path: str) -> Vec<str> {
     out
 }
 
-priv fn collect_commits(root: str) -> Result<Vec<CommitRec>, str> needs { std.sys.Host } {
-    let margs = rcurl.common.strs(["-C", root.clone(), "rev-list", "--first-parent", "HEAD"])
-    let mout = git_do(margs)?
-    if !rcurl.common.exit_ok(mout) {
-        return .Err("empty repository: no commits on HEAD")
+/// Per-file added/deleted line counts between two snapshots (Git `--numstat` semantics).
+priv fn diff_stats(
+    mut store: git.object.Store,
+    old_tree: Option<git.Oid>,
+    new_tree: git.Oid,
+) -> Result<(i64, i64, Vec<(str, i64, i64)>), str> needs { std.sys.Fs } {
+    let new_opt: Option<git.Oid> = .Some(new_tree)
+    let diffs = git.diff.diff_trees(mut store, old_tree, new_opt, git.diff.TreeDiffOptions.default()) catch { _ => return .Err("git diff failed") }
+    let total_added: i64 = 0
+    let total_deleted: i64 = 0
+    let files: Vec<(str, i64, i64)> = []
+    for fd in diffs {
+        let a: i64 = 0
+        let d: i64 = 0
+        match fd.kind {
+            .Added => {
+                match fd.new_oid {
+                    .Some(no) => {
+                        let data: Vec<u8> = store.read_blob(no) catch { _ => return .Err("failed to read blob") }
+                        if !is_binary_data(data.view_of()) {
+                            a = blob_num_lines(data.view_of())
+                        }
+                    }
+                    .None => (),
+                }
+            }
+            .Deleted => {
+                match fd.old_oid {
+                    .Some(oo) => {
+                        let data: Vec<u8> = store.read_blob(oo) catch { _ => return .Err("failed to read blob") }
+                        if !is_binary_data(data.view_of()) {
+                            d = blob_num_lines(data.view_of())
+                        }
+                    }
+                    .None => (),
+                }
+            }
+            .Modified => {
+                match (fd.old_oid, fd.new_oid) {
+                    (.Some(oo), .Some(no)) => {
+                        let ob: Vec<u8> = store.read_blob(oo) catch { _ => return .Err("failed to read blob") }
+                        let nb: Vec<u8> = store.read_blob(no) catch { _ => return .Err("failed to read blob") }
+                        let bd = git.diff.diff_blobs(ob.view_of(), nb.view_of(), 0)
+                        if !bd.is_binary {
+                            a = bd.stats.added.to_i64()
+                            d = bd.stats.deleted.to_i64()
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            .TypeChanged => {
+                match fd.old_oid {
+                    .Some(oo) => {
+                        let data: Vec<u8> = store.read_blob(oo) catch { _ => return .Err("failed to read blob") }
+                        if !is_binary_data(data.view_of()) {
+                            d = blob_num_lines(data.view_of())
+                        }
+                    }
+                    .None => (),
+                }
+                match fd.new_oid {
+                    .Some(no) => {
+                        let data: Vec<u8> = store.read_blob(no) catch { _ => return .Err("failed to read blob") }
+                        if !is_binary_data(data.view_of()) {
+                            a = blob_num_lines(data.view_of())
+                        }
+                    }
+                    .None => (),
+                }
+            }
+        }
+        files.push((fd.path.clone(), a, d))
+        total_added += a
+        total_deleted += d
     }
+    .Ok((total_added, total_deleted, files))
+}
+
+priv fn collect_commits(repo: git.Repo, mut store: git.object.Store, head: git.Oid) -> Result<Vec<CommitRec>, str> needs { std.sys.Fs } {
+    let _ = repo
     let mainline_set: std.Map<str, bool> = std.Map.new()
-    for line in mout.stdout.lines() {
-        let t = line.trim().clone()
-        if t.len() > 0 {
-            mainline_set.insert(t, true)
-        }
+    let mwalk = git.rev.Walk.new(git.rev.WalkOptions { first_parent: true })
+    mwalk.push(head)
+    let m_entries: Vec<git.rev.Entry> = mwalk.walk(mut store) catch { _ => return .Err("empty repository: no commits on HEAD") }
+    for ent in m_entries {
+        mainline_set.insert(ent.oid.to_hex(), true)
     }
-    // One `git log --numstat` pass yields every commit's header followed by its
-    // first-parent numstat block (`--diff-merges=first-parent` matches parent(0),
-    // and the root commit's full addition is printed like `diff-tree --root`).
-    let largs = rcurl.common.strs([
-        "-C", root.clone(), "log",
-        "--format=RCURLCOMMIT%x09%H%x09%ct%x09%an%x09%P",
-        "--numstat", "--no-renames", "--diff-merges=first-parent", "HEAD",
-    ])
-    let lout = git_do(largs)?
-    if !rcurl.common.exit_ok(lout) {
-        return .Err("empty repository: no commits on HEAD")
-    }
+    let walk = git.rev.Walk.new(git.rev.WalkOptions {})
+    walk.push(head)
+    let entries: Vec<git.rev.Entry> = walk.walk(mut store) catch { _ => return .Err("empty repository: no commits on HEAD") }
     let commits: Vec<CommitRec> = []
-    let have = false
-    let cur_hash: str = ""
-    let cur_author: str = ""
-    let cur_secs: i64 = 0
-    let cur_added: i64 = 0
-    let cur_deleted: i64 = 0
-    let cur_files: Vec<(str, i64, i64)> = []
-    for dl in lout.stdout.lines() {
-        if dl.starts_with("RCURLCOMMIT\t") {
-            if have {
-                commits.push(CommitRec {
-                    hash: cur_hash.clone(),
-                    author: cur_author.clone(),
-                    secs: cur_secs,
-                    added: cur_added,
-                    deleted: cur_deleted,
-                    mainline: mainline_set.contains(cur_hash.clone()),
-                    files: cur_files.clone(),
-                })
-            }
-            have = false
-            let fields: Vec<str> = dl.split("\t")
-            if fields.len() >= 5 {
-                cur_hash = fields[1].clone()
-                cur_secs = rcurl.common.parse_i64(fields[2]) ?? 0
-                cur_author = fields[3].clone()
-                cur_added = 0
-                cur_deleted = 0
-                cur_files = []
-                have = true
-            }
-            continue
+    for ent in entries {
+        let hash: str = ent.oid.to_hex()
+        let author: str = ent.commit.author.name.clone()
+        let secs: i64 = ent.commit.committer.timestamp
+        let new_tree: git.Oid = ent.commit.tree
+        let old_tree: Option<git.Oid> = .None
+        if ent.commit.parents.len() > 0 {
+            let parent_oid: git.Oid = ent.commit.parents[0]
+            let parent = store.read_commit(parent_oid) catch { _ => return .Err("failed to read parent commit") }
+            old_tree = .Some(parent.tree)
         }
-        if !have {
-            continue
-        }
-        let t1: u64 = dl.find("\t") ?? std.u64.MAX
-        if t1 == std.u64.MAX {
-            continue
-        }
-        let rest: str = dl[t1 + 1..].clone()
-        let t2: u64 = rest.find("\t") ?? std.u64.MAX
-        if t2 == std.u64.MAX {
-            continue
-        }
-        let a: i64 = rcurl.common.parse_i64(dl[0..t1]) ?? 0
-        let d: i64 = rcurl.common.parse_i64(rest[0..t2]) ?? 0
-        let path: str = rest[t2 + 1..].clone()
-        cur_added += a
-        cur_deleted += d
-        cur_files.push((path, a, d))
-    }
-    if have {
+        let stats = diff_stats(mut store, old_tree, new_tree)?
         commits.push(CommitRec {
-            hash: cur_hash.clone(),
-            author: cur_author.clone(),
-            secs: cur_secs,
-            added: cur_added,
-            deleted: cur_deleted,
-            mainline: mainline_set.contains(cur_hash.clone()),
-            files: cur_files.clone(),
+            hash: hash.clone(),
+            author,
+            secs,
+            added: stats.0,
+            deleted: stats.1,
+            mainline: mainline_set.contains(hash.clone()),
+            files: stats.2,
         })
     }
-    // `git log` is newest-first; callers and the LOC series expect oldest-first.
+    // The walk is newest-first; callers and the LOC series expect oldest-first.
     commits.reverse()
     if commits.len() == 0 {
         return .Err("empty repository: no commits on HEAD")
@@ -350,93 +399,39 @@ priv fn add_ext(mut entries: Vec<FileExt>, ext: str, lines: i64) {
     entries.push(FileExt { ext: ext.clone(), files: 1, lines })
 }
 
-priv fn batch_line_counts(root: str, hashes: Vec<str>) -> Vec<u64> needs { std.sys.Host } {
-    let counts: Vec<u64> = []
-    if hashes.len() == 0 {
-        return counts
-    }
-    let pid = std.sys.Process.pid()
-    let tmp_name = "rcurl-git-blobs-${pid}.txt"
-    let tmp = std.path.join(rcurl.common.temp_dir(), tmp_name)
-    let content: str = ""
-    for h in hashes {
-        content.push(h.clone())
-        content.push("\n")
-    }
-    match (try std.sys.Fs.write(tmp.clone(), std.bytes.of_str(content))) {
-        .Ok(_) => (),
-        .Err(_) => return counts,
-    }
-    let script = "git -C \""
-    script.push(root.clone())
-    script.push("\" cat-file --batch < \"")
-    script.push(tmp.clone())
-    script.push("\"")
-    let cmd = std.sys.shell_command(script)
-    let bout = std.sys.run_bytes(cmd, 1024 * 1024 * 1024) catch { _ => {
-        std.sys.Fs.remove(tmp) catch { _ => () }
-        return counts
-    } }
-    std.sys.Fs.remove(tmp) catch { _ => () }
-    let data: [u8] = bout.stdout.view_of()
-    let pos: u64 = 0
-    while pos < data.len() {
-        let nl = pos
-        while nl < data.len() && data[nl] != '\n' {
-            nl += 1
+priv fn collect_tree_blobs(
+    mut store: git.object.Store,
+    tree_oid: git.Oid,
+    prefix: str,
+    mut paths: Vec<str>,
+    mut lines: Vec<i64>,
+    mut total_size: u64,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let tree = store.read_tree(tree_oid) catch { _ => return .Err("failed to read tree") }
+    for e in tree.entries {
+        let path: str = if prefix.len() == 0 { e.name.clone() } else { "${prefix}/${e.name}" }
+        if e.is_dir() {
+            collect_tree_blobs(mut store, e.oid, path, mut paths, mut lines, mut total_size)?
+        } else if e.is_file() || e.is_symlink() {
+            let data: Vec<u8> = store.read_blob(e.oid) catch { _ => return .Err("failed to read blob") }
+            total_size += data.len()
+            paths.push(path)
+            lines.push(blob_tree_lines(data.view_of()))
         }
-        if nl >= data.len() {
-            break
-        }
-        let header = std.text.from_utf8_lossy(data[pos..nl])
-        let toks = std.text.split_whitespace(header)
-        if toks.len() < 3 {
-            break
-        }
-        let size: u64 = rcurl.common.parse_u64(toks[2]) ?? 0
-        let start = nl + 1
-        let end: u64 = if start + size <= data.len() { start + size } else { data.len() }
-        let lc: u64 = 1u64 + std.bytes.count_byte(data[start..end], '\n')
-        counts.push(lc)
-        pos = end + 1
     }
-    counts
+    .Ok(())
 }
 
-priv fn analyze_files(root: str) -> Result<(i64, str, Vec<FileExt>), str> needs { std.sys.Host } {
-    let args = rcurl.common.strs(["-C", root.clone(), "ls-tree", "-r", "-l", "HEAD"])
-    let out = git_do(args)?
-    if !rcurl.common.exit_ok(out) {
-        return .Err("failed to list HEAD tree")
-    }
-    let hashes: Vec<str> = []
+priv fn analyze_files(mut store: git.object.Store, head_tree: git.Oid) -> Result<(i64, str, Vec<FileExt>), str> needs { std.sys.Fs } {
     let paths: Vec<str> = []
+    let lines: Vec<i64> = []
     let total_size: u64 = 0
-    for line in out.stdout.lines() {
-        let tab: u64 = line.find("\t") ?? std.u64.MAX
-        if tab == std.u64.MAX {
-            continue
-        }
-        let meta: str = line[0..tab].clone()
-        let path: str = line[tab + 1..].clone()
-        let toks = std.text.split_whitespace(meta)
-        if toks.len() < 4 {
-            continue
-        }
-        if toks[1] != "blob" {
-            continue
-        }
-        let size: u64 = rcurl.common.parse_u64(toks[3]) ?? 0
-        total_size += size
-        hashes.push(toks[2].clone())
-        paths.push(path)
-    }
-    let lines_counts = batch_line_counts(root, hashes)
+    collect_tree_blobs(mut store, head_tree, "", mut paths, mut lines, mut total_size)?
     let exts: Vec<FileExt> = []
     for i in 0..paths.len() {
         let ext = ext_of_path(paths[i].clone())
-        let lines: i64 = if i < lines_counts.len() { lines_counts[i].to_i64() } else { 0 }
-        add_ext(mut exts, ext, lines)
+        let line_count: i64 = if i < lines.len() { lines[i] } else { 0 }
+        add_ext(mut exts, ext, line_count)
     }
     exts.sort_by { a, b => b.files.cmp(a.files) }
     let total_files = paths.len().to_i64()
@@ -445,7 +440,7 @@ priv fn analyze_files(root: str) -> Result<(i64, str, Vec<FileExt>), str> needs 
     } else {
         "0.00"
     }
-    return .Ok((total_files, avg, exts))
+    .Ok((total_files, avg, exts))
 }
 
 priv fn tag_authors_vec(counts: std.Map<str, i64>) -> Vec<(str, i64)> {
@@ -468,157 +463,110 @@ priv fn build_tag_out(tname: str, secs: i64, count: i64, auth_counts: std.Map<st
     }
 }
 
-/// Fallback used when the batched `git log` graph call fails: one `git log`
-/// per tag interval, matching the previous implementation.
-priv fn analyze_tags_per_call(root: str, names: Vec<str>, secs_list: Vec<i64>) -> Vec<TagOut> needs { std.sys.Clock, std.sys.Process } {
-    let items: Vec<TagOut> = []
-    for i in 0..names.len() {
-        let tname: str = names[i].clone()
-        let log_args = rcurl.common.strs(["-C", root.clone(), "log", "--format=%an"])
-        log_args.push(tname.clone())
-        if i > 0 {
-            let prev_arg = "^"
-            prev_arg.push(names[i - 1].clone())
-            log_args.push(prev_arg)
-        }
-        let count: i64 = 0
-        let auth_counts: std.Map<str, i64> = std.Map.new()
-        match git_do(log_args) {
-            .Ok(lout) => {
-                for line in lout.stdout.lines() {
-                    let a: str = line.trim().clone()
-                    if a.len() == 0 {
-                        continue
-                    }
-                    count += 1
-                    let prev: i64 = auth_counts.get_cloned(a.clone()) ?? 0
-                    auth_counts.insert(a, prev + 1)
-                }
-            },
-            .Err(_) => (),
-        }
-        items.push(build_tag_out(tname, secs_list[i], count, auth_counts))
-    }
-    items
-}
-
-/// Per-tag commit/author counts over the interval between adjacent tags.
-/// The commit graph (parents + author) is fetched once with a single `git log`
-/// over all tag commits; each interval is reach(tag) minus reach(previous tag).
-priv fn analyze_tags(root: str) -> Result<(Vec<TagOut>, i64, str), str> needs { std.sys.Host } {
-    let args = rcurl.common.strs([
-        "-C", root.clone(), "for-each-ref",
-        "--format=%(refname:short)\t%(creatordate:unix)\t%(objectname)\t%(*objectname)",
-        "refs/tags",
-    ])
-    let out = git_do(args)?
-    if !rcurl.common.exit_ok(out) {
-        return .Err("failed to list tags")
-    }
-    // (tag name, tagger/commit time, resolved commit oid)
+/// Per-tag commit/author counts over the interval between adjacent tags, computed from the
+/// pure-Blood object store (no `git` process): each interval is reach(tag) minus reach(prev tag).
+priv fn analyze_tags(repo: git.Repo, mut store: git.object.Store) -> Result<(Vec<TagOut>, i64, str), str> needs { std.sys.Clock, std.sys.Fs } {
+    let refs = git.refs.list_tags(repo) catch { _ => return .Err("failed to list tags") }
+    // (tag name, tagger/commit time, resolved commit hex)
     let raw_tags: Vec<(str, i64, str)> = []
-    for line in out.stdout.lines() {
-        let l: str = line.trim().clone()
-        if l.len() == 0 {
-            continue
+    for rf in refs {
+        let name: str = if rf.name.starts_with("refs/tags/") { rf.name[10..].clone() } else { rf.name.clone() }
+        match rf.target {
+            .Direct { oid } => {
+                let obj = store.read(oid) catch { _ => continue }
+                let secs: i64 = 0
+                let commit_oid: Option<git.Oid> = .None
+                match obj.kind {
+                    .Tag => {
+                        let tag_text = git.object.parse_tag(oid.format(), obj.data.view_of()) catch { _ => continue }
+                        let peeled = store.peel_to_commit(oid) catch { _ => continue }
+                        commit_oid = .Some(peeled.0)
+                        match tag_text.tagger {
+                            .Some(sig) => secs = sig.timestamp,
+                            .None => secs = peeled.1.committer.timestamp,
+                        }
+                    }
+                    .Commit => {
+                        let commit = git.object.parse_commit(oid.format(), obj.data.view_of()) catch { _ => continue }
+                        commit_oid = .Some(oid)
+                        secs = commit.committer.timestamp
+                    }
+                    _ => (),
+                }
+                match commit_oid {
+                    .Some(co) => raw_tags.push((name, secs, co.to_hex())),
+                    .None => (),
+                }
+            }
+            .Symbolic { target: _ } => (),
         }
-        let parts: Vec<str> = l.split("\t")
-        if parts.len() < 3 {
-            continue
-        }
-        let name: str = parts[0].clone()
-        let secs: i64 = rcurl.common.parse_i64(parts[1]) ?? 0
-        let peeled: str = if parts.len() >= 4 { parts[3].trim().clone() } else { "" }
-        let commit_oid: str = if peeled.len() > 0 { peeled } else { parts[2].clone() }
-        raw_tags.push((name, secs, commit_oid))
     }
     raw_tags.sort_by { a, b => a.1.cmp(b.1) }
 
     let items: Vec<TagOut> = []
     if raw_tags.len() > 0 {
-        let log_args = rcurl.common.strs(["-C", root.clone(), "log", "--format=RCURLTAG%x09%H%x09%P%x09%an"])
-        for i in 0..raw_tags.len() {
-            log_args.push(raw_tags[i].2.clone())
+        let gwalk = git.rev.Walk.new(git.rev.WalkOptions {})
+        for rt in raw_tags {
+            match (try git.Oid.parse(rt.2.clone())) {
+                .Ok(o) => gwalk.push(o),
+                .Err(_) => (),
+            }
         }
-        let graph_out = git_do(log_args)
-        let graph_ok = false
+        let graph: Vec<git.rev.Entry> = gwalk.walk(mut store) catch { _ => {
+            let none: Vec<git.rev.Entry> = []
+            none
+        } }
         let parents_of: std.Map<str, Vec<str>> = std.Map.new()
         let author_of: std.Map<str, str> = std.Map.new()
-        match graph_out {
-            .Ok(gout) => {
-                if rcurl.common.exit_ok(gout) {
-                    graph_ok = true
-                    for line in gout.stdout.lines() {
-                        if !line.starts_with("RCURLTAG\t") {
-                            continue
-                        }
-                        let parts: Vec<str> = line.split("\t")
-                        if parts.len() < 4 {
-                            continue
-                        }
-                        let oid: str = parts[1].clone()
-                        let ptoks = std.text.split_whitespace(parts[2].clone())
-                        let ps: Vec<str> = []
-                        for p in ptoks {
-                            ps.push(p.clone())
-                        }
-                        parents_of.insert(oid.clone(), ps)
-                        author_of.insert(oid, parts[3].clone())
-                    }
-                }
-            },
-            .Err(_) => (),
+        for ent in graph {
+            let oid_hex: str = ent.oid.to_hex()
+            let ps: Vec<str> = []
+            for p in ent.commit.parents {
+                ps.push(p.to_hex())
+            }
+            parents_of.insert(oid_hex.clone(), ps)
+            author_of.insert(oid_hex, ent.commit.author.name.clone())
         }
-        if graph_ok {
-            let prev_reach: std.Map<str, bool> = std.Map.new()
-            for i in 0..raw_tags.len() {
-                let tname: str = raw_tags[i].0.clone()
-                let start_oid: str = raw_tags[i].2.clone()
-                let reach: std.Map<str, bool> = std.Map.new()
-                if author_of.contains(start_oid.clone()) {
-                    let stack: Vec<str> = []
-                    stack.push(start_oid.clone())
-                    reach.insert(start_oid.clone(), true)
-                    while stack.len() > 0 {
-                        let cur = stack.pop() ?? ""
-                        if cur.len() == 0 {
-                            break
-                        }
-                        match parents_of.get_cloned(cur) {
-                            .Some(ps) => {
-                                for p in ps {
-                                    if !reach.contains(p.clone()) {
-                                        reach.insert(p.clone(), true)
-                                        stack.push(p.clone())
-                                    }
+        let prev_reach: std.Map<str, bool> = std.Map.new()
+        for i in 0..raw_tags.len() {
+            let tname: str = raw_tags[i].0.clone()
+            let start_oid: str = raw_tags[i].2.clone()
+            let reach: std.Map<str, bool> = std.Map.new()
+            if author_of.contains(start_oid.clone()) {
+                let stack: Vec<str> = []
+                stack.push(start_oid.clone())
+                reach.insert(start_oid.clone(), true)
+                while stack.len() > 0 {
+                    let cur = stack.pop() ?? ""
+                    if cur.len() == 0 {
+                        break
+                    }
+                    match parents_of.get_cloned(cur) {
+                        .Some(ps) => {
+                            for p in ps {
+                                if !reach.contains(p.clone()) {
+                                    reach.insert(p.clone(), true)
+                                    stack.push(p.clone())
                                 }
-                            },
-                            .None => (),
-                        }
+                            }
+                        },
+                        .None => (),
                     }
                 }
-                let count: i64 = 0
-                let auth_counts: std.Map<str, i64> = std.Map.new()
-                for oid in reach.keys() {
-                    if i > 0 && prev_reach.contains(oid.clone()) {
-                        continue
-                    }
-                    count += 1
-                    let an: str = author_of.get_cloned(oid.clone()) ?? "Unknown"
-                    let prev: i64 = auth_counts.get_cloned(an.clone()) ?? 0
-                    auth_counts.insert(an, prev + 1)
+            }
+            let count: i64 = 0
+            let auth_counts: std.Map<str, i64> = std.Map.new()
+            for oid in reach.keys() {
+                if i > 0 && prev_reach.contains(oid.clone()) {
+                    continue
                 }
-                items.push(build_tag_out(tname, raw_tags[i].1, count, auth_counts))
-                prev_reach = reach
+                count += 1
+                let an: str = author_of.get_cloned(oid.clone()) ?? "Unknown"
+                let prev: i64 = auth_counts.get_cloned(an.clone()) ?? 0
+                auth_counts.insert(an, prev + 1)
             }
-        } else {
-            let names: Vec<str> = []
-            let secs_list: Vec<i64> = []
-            for i in 0..raw_tags.len() {
-                names.push(raw_tags[i].0.clone())
-                secs_list.push(raw_tags[i].1)
-            }
-            items = analyze_tags_per_call(root.clone(), names, secs_list)
+            items.push(build_tag_out(tname, raw_tags[i].1, count, auth_counts))
+            prev_reach = reach
         }
     }
     let total_commits: i64 = 0
@@ -678,28 +626,20 @@ priv fn build_champions(entries: Vec<(str, str, i64)>) -> Vec<Champion> {
     out
 }
 
-priv fn count_index_files(root: str) -> i64 needs { std.sys.Host } {
-    let args = rcurl.common.strs(["-C", root.clone(), "ls-files"])
-    match git_do(args) {
-        .Ok(out) => if rcurl.common.exit_ok(out) {
-            let n: i64 = 0
-            for line in out.stdout.lines() {
-                if line.trim().len() > 0 {
-                    n += 1
-                }
-            }
-            n
-        } else {
-            0
-        },
-        .Err(_) => 0,
-    }
+priv fn count_index_files(root: str) -> i64 needs { std.sys.Fs } {
+    let files: Vec<str> = git.index.tracked_under(root, git.index.Options.default()) catch { _ => return 0 }
+    files.len().to_i64()
 }
 
-priv fn analyze(root: str) -> Result<GitStats, str> needs { std.sys.Host } {
+priv fn analyze(repo: git.Repo, _target: str) -> Result<GitStats, str> needs { std.sys.Host } {
+    let root: str = if repo.root.len() > 0 { repo.root.clone() } else { repo.git_dir.clone() }
+    let store = git.object.Store.open(repo) catch { _ => return .Err("cannot open object store") }
+    let head: git.Oid = git.rev.rev_parse(repo, mut store, "HEAD") catch { _ => return .Err("empty repository: no commits on HEAD") }
+    let head_commit = store.read_commit(head) catch { _ => return .Err("cannot read HEAD commit") }
+    let head_tree: git.Oid = head_commit.tree
     let t_commits = std.time.Timer.start()
     rcurl.common.outln("Collecting commits...")
-    let commits = collect_commits(root)?
+    let commits = collect_commits(repo, mut store, head)?
     if commits.len() == 0 {
         return .Err("empty repository: no commits on HEAD")
     }
@@ -928,11 +868,11 @@ priv fn analyze(root: str) -> Result<GitStats, str> needs { std.sys.Host } {
 
     rcurl.common.outln("Analyzing HEAD tree...")
     let t_tree = std.time.Timer.start()
-    let file_info = analyze_files(root)?
+    let file_info = analyze_files(mut store, head_tree)?
     rcurl.common.outln("Analyzed HEAD tree in ${rcurl.common.format_duration_ms(t_tree.elapsed_ms())}")
     rcurl.common.outln("Analyzing tags...")
     let t_tags = std.time.Timer.start()
-    let tag_info = analyze_tags(root)?
+    let tag_info = analyze_tags(repo, mut store)?
     rcurl.common.outln("Analyzed tags in ${rcurl.common.format_duration_ms(t_tags.elapsed_ms())}")
     let fi_files = file_info.0
     let fi_avg = file_info.1
@@ -993,29 +933,17 @@ pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host } {
             return 1
         }
     }
-    let roots_out: std.sys.Output = match git_do(rcurl.common.strs(["-C", target.clone(), "rev-parse", "--show-toplevel"])) {
-        .Ok(out) => out,
-        .Err(e) => {
-            rcurl.common.errln("An error occurred:\n$e")
-            return 1
-        }
-    }
-    let root: str = roots_out.stdout.trim().clone()
-    if !rcurl.common.exit_ok(roots_out) {
+    let repo: git.Repo = git.open(target) catch { _ => {
         rcurl.common.errln("An error occurred:\nnot a git repository (or any of the parent directories): $target")
         return 1
-    }
-    if root.len() == 0 {
-        match git_do(rcurl.common.strs(["-C", target.clone(), "rev-parse", "--absolute-git-dir"])) {
-            .Ok(out) => root = out.stdout.trim().clone(),
-            .Err(_) => (),
-        }
-    }
+    } }
+    let raw_root: str = if repo.root.len() > 0 { repo.root.clone() } else { repo.git_dir.clone() }
+    let root: str = std.sys.Fs.resolve(raw_root.clone()) catch { _ => raw_root.clone() }
     if root.len() == 0 {
         rcurl.common.errln("An error occurred:\nnot a git repository (or any of the parent directories): $target")
         return 1
     }
-    let stats: GitStats = match analyze(root.clone()) {
+    let stats: GitStats = match analyze(repo, target.clone()) {
         .Ok(s) => s,
         .Err(message) => {
             rcurl.common.errln("An error occurred:\n$message")

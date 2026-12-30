@@ -1,13 +1,5 @@
 namespace rcurl.external
 
-pub const TIME_FORMAT: str = r#"
-Time breakdown:
-  DNS lookup:      %{time_namelookup}s
-  TCP connect:     %{time_connect}s
-  TLS handshake:   %{time_appconnect}s
-  Total time:      %{time_total}s
-"#
-
 priv fn user_has_header(headers: Vec<str>, name: str) -> bool {
     for h in headers {
         let colon: u64 = h.find(":") ?? std.u64.MAX
@@ -18,171 +10,487 @@ priv fn user_has_header(headers: Vec<str>, name: str) -> bool {
     false
 }
 
-priv fn hflag(mut args: Vec<str>, value: str) {
-    args.push("-H")
-    args.push(value.clone())
+priv fn parse_hex_u64(s: str) -> Option<u64> {
+    if s.len() == 0 {
+        return .None
+    }
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let d: u64 = if b >= '0' && b <= '9' {
+            (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a' + 10).to_u64()
+        } else if b >= 'A' && b <= 'F' {
+            (b - 'A' + 10).to_u64()
+        } else {
+            return .None
+        }
+        v = v * 16 + d
+        i += 1
+    }
+    .Some(v)
 }
 
-/// Runs `curl` with equivalent options for features the Blood http client does not expose:
-/// insecure TLS, custom trust roots, HTTP/2 policy, proxies and non-standard methods.
-pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
+priv fn split_url(url: str) -> Result<(str, str, u16, str), str> {
+    let sep: u64 = url.find("://") ?? std.u64.MAX
+    if sep == std.u64.MAX {
+        return .Err("Invalid URL format")
+    }
+    let scheme: str = rcurl.common.lower(url[0..sep].clone())
+    let rest: str = url[sep + 3..].clone()
+    let auth_end: u64 = 0
+    while auth_end < rest.len() {
+        let b = rest.byte(auth_end)
+        if b == '/' || b == '?' || b == '#' {
+            break
+        }
+        auth_end += 1
+    }
+    let authority: str = rest[0..auth_end].clone()
+    let path0: str = if auth_end < rest.len() { rest[auth_end..].clone() } else { "/" }
+    let path: str = path0.clone()
+    let hash: u64 = path0.find("#") ?? std.u64.MAX
+    if hash != std.u64.MAX {
+        path = path0[0..hash].clone()
+    }
+    if path.len() == 0 {
+        path = "/"
+    }
+    let at: u64 = authority.find("@") ?? std.u64.MAX
+    let hostport: str = if at != std.u64.MAX { authority[at + 1..].clone() } else { authority.clone() }
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 }
+    let host: str = hostport.clone()
+    let port: u16 = default_port
+    if hostport.starts_with("[") {
+        let close: u64 = hostport.find("]") ?? std.u64.MAX
+        if close == std.u64.MAX {
+            return .Err("Invalid URL host: $url")
+        }
+        host = hostport[1..close].clone()
+        if close + 1 < hostport.len() && hostport.byte(close + 1) == ':' {
+            port = (rcurl.common.parse_u64(hostport[close + 2..].clone()) ?? default_port.to_u64()).to_u16()
+        }
+    } else {
+        let colon: u64 = hostport.find(":") ?? std.u64.MAX
+        if colon != std.u64.MAX {
+            host = hostport[0..colon].clone()
+            port = (rcurl.common.parse_u64(hostport[colon + 1..].clone()) ?? default_port.to_u64()).to_u16()
+        }
+    }
+    if host.len() == 0 {
+        return .Err("URL must include a host")
+    }
+    .Ok((scheme, host, port, path))
+}
+
+priv fn parse_host_port(s: str, default_port: u16) -> Result<(str, u16), str> {
+    let hp: str = s.trim().clone()
+    if hp.starts_with("[") {
+        let close: u64 = hp.find("]") ?? std.u64.MAX
+        if close == std.u64.MAX {
+            return .Err("invalid proxy address: $s")
+        }
+        let host: str = hp[1..close].clone()
+        let port: u16 = default_port
+        if close + 1 < hp.len() && hp.byte(close + 1) == ':' {
+            port = (rcurl.common.parse_u64(hp[close + 2..].clone()) ?? default_port.to_u64()).to_u16()
+        }
+        return .Ok((host, port))
+    }
+    let colon: u64 = hp.find(":") ?? std.u64.MAX
+    if colon == std.u64.MAX {
+        return .Ok((hp, default_port))
+    }
+    let port: u16 = (rcurl.common.parse_u64(hp[colon + 1..].clone()) ?? default_port.to_u64()).to_u16()
+    .Ok((hp[0..colon].clone(), port))
+}
+
+priv fn header_get(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for h in headers {
+        if h.0 == name {
+            return .Some(h.1.clone())
+        }
+    }
+    .None
+}
+
+/// Connects to an HTTP proxy, optionally opening a CONNECT tunnel and upgrading it to TLS.
+priv fn connect_proxy(ph: str, pport: u16, host: str, port: u16, host_disp: str, is_https: bool, roots: tls.TrustStore) -> Result<rcurl.tlsnet.Conn, str> needs { std.sys.Host, tls.Tls } {
+    let pc = rcurl.tlsnet.connect_plain(ph, pport)?
+    if !is_https {
+        return .Ok(pc)
+    }
+    let target = "${host_disp}:${port}"
+    let connect_req = "CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n"
+    let wire = std.bytes.of_str(connect_req)
+    match rcurl.tlsnet.write_all(mut pc, wire.view_of()) {
+        .Ok(_) => (),
+        .Err(e) => {
+            rcurl.tlsnet.close(move pc)
+            return .Err("$e")
+        }
+    }
+    let status_line = match rcurl.tlsnet.read_line(mut pc) {
+        .Ok(.Some(v)) => v,
+        .Ok(.None) => {
+            rcurl.tlsnet.close(move pc)
+            return .Err("proxy closed the CONNECT request")
+        }
+        .Err(e) => {
+            rcurl.tlsnet.close(move pc)
+            return .Err("$e")
+        }
+    }
+    let stoks = std.text.split_whitespace(status_line.clone())
+    let code: u64 = if stoks.len() >= 2 { rcurl.common.parse_u64(stoks[1].clone()) ?? 0 } else { 0 }
+    loop {
+        let hl = match rcurl.tlsnet.read_line(mut pc) {
+            .Ok(.Some(v)) => v,
+            .Ok(.None) => break,
+            .Err(e) => {
+                rcurl.tlsnet.close(move pc)
+                return .Err("$e")
+            }
+        }
+        if hl.len() == 0 {
+            break
+        }
+    }
+    if code != 200 {
+        rcurl.tlsnet.close(move pc)
+        return .Err("proxy CONNECT failed: $status_line")
+    }
+    let alpn: Vec<str> = ["http/1.1"]
+    rcurl.tlsnet.upgrade_tls(move pc, host, roots, alpn)
+}
+
+/// Performs the request/response exchange on a borrowed connection.
+priv fn exchange_inner(mut conn: rcurl.tlsnet.Conn, head_text: str, body: Vec<u8>, head_only: bool, verbosity: u8) -> Result<(str, u16, Vec<(str, str)>, Vec<u8>), str> needs { std.sys.Net, tls.Tls, std.sys.Clock, std.sys.Stdio } {
+    let wire_head = std.bytes.of_str(head_text)
+    rcurl.tlsnet.write_all(mut conn, wire_head.view_of())?
+    if body.len() > 0 {
+        rcurl.tlsnet.write_all(mut conn, body.view_of())?
+    }
+
+    // Response status line and headers.
+    let status_line: str = match rcurl.tlsnet.read_line(mut conn)? {
+        .Some(v) => v,
+        .None => return .Err("server closed the connection without a response"),
+    }
+    let stoks = std.text.split_whitespace(status_line.clone())
+    if stoks.len() < 2 {
+        return .Err("malformed HTTP response: $status_line")
+    }
+    let status: u16 = (rcurl.common.parse_u64(stoks[1].clone()) ?? 0).to_u16()
+    let headers: Vec<(str, str)> = []
+    loop {
+        let hl = match rcurl.tlsnet.read_line(mut conn)? {
+            .Some(v) => v.clone(),
+            .None => break,
+        }
+        if hl.len() == 0 {
+            break
+        }
+        let colon: u64 = hl.find(":") ?? std.u64.MAX
+        if colon != std.u64.MAX {
+            headers.push((rcurl.common.lower(hl[0..colon].trim().clone()), hl[colon + 1..].trim().clone()))
+        }
+    }
+    if verbosity >= 1 {
+        rcurl.common.errln("< $status_line")
+        for h in headers.clone() {
+            rcurl.common.errln("< ${h.0}: ${h.1}")
+        }
+    }
+
+    // Response body.
+    let body_buf = std.bytes.Bytes.new()
+    if !head_only {
+        let chunked: bool = match header_get(headers.clone(), "transfer-encoding") {
+            .Some(te) => rcurl.common.lower(te).contains("chunked"),
+            .None => false,
+        }
+        if chunked {
+            loop {
+                let size_line: str = match rcurl.tlsnet.read_line(mut conn)? {
+                    .Some(v) => v,
+                    .None => break,
+                }
+                let semi: u64 = size_line.find(";") ?? std.u64.MAX
+                let hexpart: str = if semi == std.u64.MAX { size_line.trim().clone() } else { size_line[0..semi].trim().clone() }
+                let size: u64 = match parse_hex_u64(hexpart) {
+                    .Some(v) => v,
+                    .None => return .Err("malformed chunked response"),
+                }
+                if size == 0 {
+                    loop {
+                        let tl = rcurl.tlsnet.read_line(mut conn)?
+                        match tl {
+                            .Some(t) => if t.len() == 0 { break },
+                            .None => break,
+                        }
+                    }
+                    break
+                }
+                let chunk = rcurl.tlsnet.read_exact(mut conn, size)?
+                body_buf.push_bytes(chunk.view_of())
+                let _ = rcurl.tlsnet.read_exact(mut conn, 2)?
+            }
+        } else {
+            match header_get(headers.clone(), "content-length") {
+                .Some(cl) => {
+                    let n: u64 = rcurl.common.parse_u64(cl) ?? 0
+                    if n > 0 {
+                        let data = rcurl.tlsnet.read_exact(mut conn, n)?
+                        body_buf.push_bytes(data.view_of())
+                    }
+                }
+                .None => {
+                    let data = rcurl.tlsnet.read_to_eof(mut conn)?
+                    body_buf.push_bytes(data.view_of())
+                }
+            }
+        }
+    }
+    let out: Vec<u8> = body_buf.view_of().to_vec()
+    .Ok((status_line, status, headers, out))
+}
+
+/// Runs the exchange and always closes the connection.
+priv fn exchange(move conn: rcurl.tlsnet.Conn, head_text: str, body: Vec<u8>, head_only: bool, verbosity: u8) -> Result<(str, u16, Vec<(str, str)>, Vec<u8>), str> needs { std.sys.Net, tls.Tls, std.sys.Clock, std.sys.Stdio } {
+    let res = exchange_inner(mut conn, head_text, body, head_only, verbosity)
+    rcurl.tlsnet.close(move conn)
+    res
+}
+
+/// Runs an HTTP request using rcurl's own TCP/TLS stack (no external `curl` process).
+/// Used for the paths the Blood `http` client does not expose: custom trust roots (`-c`),
+/// non-standard HTTP methods and HTTP(S) proxies from the environment.
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, tls.Tls } {
+    match native_run(o) {
+        .Ok(code) => code,
+        .Err(message) => {
+            rcurl.common.errln("An error occurred:\n$message")
+            1
+        }
+    }
+}
+
+priv fn native_run(o: rcurl.cli.CliOptions) -> Result<u8, str> needs { std.sys.Host, tls.Tls, std.sys.Stdio } {
     let url: str = match o.url {
         .Some(u) => u.clone(),
-        .None => "",
+        .None => return .Err("URL is required"),
     }
-    let args: Vec<str> = rcurl.common.strs(["--silent", "--show-error"])
+    let parts = split_url(url.clone())?
+    let scheme: str = parts.0
+    let host: str = parts.1
+    let port: u16 = parts.2
+    let path: str = parts.3
+    let is_https = scheme == "https"
+    if scheme != "http" && scheme != "https" {
+        return .Err("unsupported URL scheme: $scheme")
+    }
+    if is_https && o.insecure {
+        return .Err("disabling TLS certificate verification (-k) is not supported by the native Blood client")
+    }
+    let timer = std.time.Timer.start()
 
-    let method: str = "GET"
-    let is_head = o.head
+    // Request body and default content type.
+    let body: Vec<u8> = []
+    let content_type: Option<str> = .None
     let has_form = o.form.len() > 0
-    let chosen = method
+    if has_form {
+        let built = rcurl.httpcmd.build_multipart(o.form.clone())?
+        body = built.0
+        content_type = .Some(built.1)
+    } else if o.data is .Some(d) {
+        body = std.bytes.of_str(d.clone())
+        if !user_has_header(o.headers, "Content-Type") {
+            content_type = .Some("application/x-www-form-urlencoded")
+        }
+    } else if o.upload_file is .Some(up) {
+        let path_up: str = up.clone()
+        let bytes: Vec<u8> = std.sys.Fs.read(path_up.clone()) catch { _ => return .Err("cannot read upload file: $path_up") }
+        body = bytes
+        if !user_has_header(o.headers, "Content-Type") {
+            content_type = .Some(std.mime.from_path(path_up) ?? "application/octet-stream")
+        }
+    }
+
+    // Method.
+    let method: str = "GET"
     if o.data is .Some(_) {
-        chosen = "POST"
+        method = "POST"
     }
     if o.upload_file is .Some(_) {
-        chosen = "PUT"
+        method = "PUT"
     }
     match o.method {
-        .Some(m) => chosen = m.clone(),
+        .Some(m) => method = m.clone(),
         .None => (),
     }
     if has_form {
-        chosen = "POST"
+        method = "POST"
     }
-    if is_head {
-        chosen = "HEAD"
+    if o.head {
+        method = "HEAD"
     }
 
-    if !has_form {
-        if o.data is .Some(_) && !user_has_header(o.headers, "Content-Type") {
-            hflag(mut args, "Content-Type: application/x-www-form-urlencoded")
-        }
-        match o.upload_file {
-            .Some(path) => if !user_has_header(o.headers, "Content-Type") {
-                let mime: str = std.mime.from_path(path) ?? "application/octet-stream"
-                hflag(mut args, "Content-Type: ${mime}")
-            },
-            .None => (),
-        }
+    // Headers.
+    let hdrs: Vec<(str, str)> = []
+    let host_disp: str = if host.contains(":") { "[$host]" } else { host.clone() }
+    let default_port: u16 = if is_https { 443 } else { 80 }
+    if port == default_port {
+        hdrs.push(("Host", host_disp.clone()))
+    } else {
+        hdrs.push(("Host", "${host_disp}:${port}"))
+    }
+    match content_type {
+        .Some(ct) => hdrs.push(("Content-Type", ct)),
+        .None => (),
     }
     if !user_has_header(o.headers, "Accept") {
-        hflag(mut args, "Accept: */*")
+        hdrs.push(("Accept", "*/*"))
     }
     if !user_has_header(o.headers, "User-Agent") {
         let ua: str = match o.user_agent {
             .Some(v) => v.clone(),
             .None => "rcurl/${rcurl.cli.VERSION}",
         }
-        hflag(mut args, "User-Agent: ${ua}")
+        hdrs.push(("User-Agent", ua))
     }
     if !user_has_header(o.headers, "Cookie") {
         match o.cookie {
-            .Some(c) => hflag(mut args, "Cookie: ${c}"),
+            .Some(c) => hdrs.push(("Cookie", c.clone())),
             .None => (),
         }
     }
     if !user_has_header(o.headers, "Referer") {
         match o.referer {
-            .Some(r) => hflag(mut args, "Referer: ${r}"),
+            .Some(r) => hdrs.push(("Referer", r.clone())),
             .None => (),
         }
     }
     if !user_has_header(o.headers, "Range") {
         match o.range {
-            .Some(r) => {
-                args.push("-r")
-                args.push(r.clone())
-            }
+            .Some(r) => hdrs.push(("Range", "bytes=$r")),
             .None => (),
         }
     }
     if !user_has_header(o.headers, "Authorization") {
         match o.authority {
             .Some(auth) => {
-                args.push("--user")
-                args.push(auth.clone())
+                let credentials: str = if auth.contains(":") { auth.clone() } else { "${auth}:" }
+                let encoded = std.enc.base64_str(credentials, std.enc.Base64.Standard)
+                hdrs.push(("Authorization", "Basic $encoded"))
             }
             .None => (),
         }
     }
     for h in o.headers {
-        args.push("-H")
-        args.push(h.clone())
+        let colon: u64 = h.find(":") ?? std.u64.MAX
+        if colon == std.u64.MAX {
+            return .Err("header error: '$h'")
+        }
+        hdrs.push((h[0..colon].trim().clone(), h[colon + 1..].trim().clone()))
+    }
+    hdrs.push(("Content-Length", "${body.len()}"))
+    hdrs.push(("Connection", "close"))
+
+    // Proxy decision from the environment (unless --noproxy).
+    let proxy: Option<str> = if o.noproxy {
+        .None
+    } else {
+        match rcurl.proxy.proxy_from_env(is_https) {
+            .Some(p) => if rcurl.proxy.bypass_for_host(host.clone()) { .None } else { .Some(p) },
+            .None => .None,
+        }
     }
 
-    if is_head {
-        args.push("--head")
+    // Trust roots for HTTPS.
+    let roots: tls.TrustStore = if is_https {
+        match o.cert_path {
+            .Some(p) => rcurl.tlsnet.roots_from_pem_file(p.clone())?,
+            .None => rcurl.tlsnet.system_roots()?,
+        }
     } else {
-        args.push("-X")
-        args.push(chosen)
+        tls.TrustStore.new()
     }
-    if has_form {
-        for f in o.form {
-            args.push("--form")
-            args.push(f.clone())
-        }
-    } else if o.data is .Some(d) {
-        args.push("--data-raw")
-        args.push(d.clone())
-    } else if o.upload_file is .Some(f) {
-        args.push("--upload-file")
-        args.push(f.clone())
-    }
-    if o.insecure {
-        args.push("-k")
-    }
-    match o.cert_path {
+
+    // Connect (directly or through the proxy).
+    let conn = match proxy {
         .Some(p) => {
-            args.push("--cacert")
-            args.push(p.clone())
+            let pp = parse_host_port(p.clone(), 8080)?
+            let ph: str = pp.0
+            let pport: u16 = pp.1
+            connect_proxy(ph, pport, host.clone(), port, host_disp.clone(), is_https, roots.clone())?
         }
-        .None => (),
-    }
-    if o.http2_prior_knowledge {
-        args.push("--http2-prior-knowledge")
-    } else if o.http2 {
-        args.push("--http2")
-    }
-    if o.noproxy {
-        args.push("--noproxy")
-        args.push("*")
-    }
-    match o.quote {
-        .Some(q) => {
-            args.push("--quote")
-            args.push(q.clone())
+        .None => {
+            if is_https {
+                let alpn: Vec<str> = ["http/1.1"]
+                rcurl.tlsnet.connect_tls(host.clone(), port, roots, alpn)?
+            } else {
+                rcurl.tlsnet.connect_plain(host.clone(), port)?
+            }
         }
-        .None => (),
+    }
+
+    // Request line target: absolute-form when talking to an HTTP proxy over plain HTTP.
+    let use_proxy_abs = proxy is .Some(_) && !is_https
+    let target: str = if use_proxy_abs { url.clone() } else { path.clone() }
+    let req_head = "> ${method} ${target} HTTP/1.1\n"
+    if o.verbosity >= 1 {
+        rcurl.common.errln("${method} ${target} HTTP/1.1")
+        for h in hdrs {
+            rcurl.common.errln("${h.0}: ${h.1}")
+        }
+    }
+    let _ = req_head
+    let head_text = "${method} ${target} HTTP/1.1\r\n"
+    for h in hdrs {
+        head_text.push(h.0.clone())
+        head_text.push(": ")
+        head_text.push(h.1.clone())
+        head_text.push("\r\n")
+    }
+    head_text.push("\r\n")
+    let result = exchange(move conn, head_text.clone(), body.clone(), o.head, o.verbosity)?
+    let status_line: str = result.0
+    let status: u16 = result.1
+    let headers: Vec<(str, str)> = result.2
+    let resp_body: Vec<u8> = result.3
+    let _ = status_line
+
+    // Output.
+    let total_ms: u64 = timer.elapsed_ms()
+    if o.time {
+        rcurl.common.out(rcurl.httpcmd.timing_report(url.clone(), total_ms))
+    }
+    if o.head {
+        let text = "HTTP/1.1 ${status} ${rcurl.httpcmd.reason_phrase(status)}\n"
+        for h in headers {
+            text.push("${h.0}: ${h.1}\n")
+        }
+        rcurl.common.out(text)
+        return .Ok(0)
     }
     match o.output {
-        .Some(path) => {
-            args.push("--output")
-            args.push(path.clone())
+        .Some(out_path) => {
+            let bytes: Vec<u8> = resp_body.clone()
+            std.sys.Fs.write(out_path.clone(), bytes) catch { _ => return .Err("Failed to open or create file: $out_path") }
+            return .Ok(0)
         }
         .None => (),
     }
-    if o.verbosity > 0 {
-        args.push("--verbose")
+    let bytes: [u8] = resp_body.view_of()
+    match (try std.text.from_utf8_slice(bytes)) {
+        .Ok(text) => rcurl.common.out(text),
+        .Err(_) => {
+            rcurl.common.errln("[rcurl: warning] response body is not valid UTF-8 and was not written to a file.")
+            rcurl.common.errln("[rcurl: warning] to save to a file, use `-o <filename>`")
+        },
     }
-    if o.time {
-        args.push("--write-out")
-        args.push(TIME_FORMAT.clone())
-    }
-    args.push("--")
-    args.push(url)
-
-    let cmd = std.sys.command("curl")
-    for a in args {
-        cmd.args.push(a.clone())
-    }
-    cmd.stdout = std.sys.Stream.Inherit
-    cmd.stderr = std.sys.Stream.Inherit
-    let out = std.sys.Process.run_status(cmd) catch { e => {
-        rcurl.common.errln("An error occurred:\n$e")
-        return 1
-    } }
-    match out.status {
-        .Code { code } => code,
-        _ => 1,
-    }
+    .Ok(0)
 }

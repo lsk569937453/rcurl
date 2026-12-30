@@ -9,11 +9,6 @@ pub struct FtpUrl {
     pub pass: Option<str>,
 }
 
-pub struct FtpConn {
-    pub fd: std.os.Fd,
-    pub buf: std.bytes.Bytes,
-}
-
 /// Parses a `scheme://[user[:pass]@]host[:port]/path` FTP URL.
 pub fn parse_url(url: str) -> Result<FtpUrl, str> {
     let sep: u64 = url.find("://") ?? std.u64.MAX
@@ -83,34 +78,15 @@ pub fn parse_url(url: str) -> Result<FtpUrl, str> {
     .Ok(FtpUrl { scheme, host, port, path, user, pass })
 }
 
-priv fn read_line(mut conn: FtpConn) -> Result<str, str> needs { std.sys.Net } {
-    loop {
-        let view: [u8] = conn.buf.view_of()
-        let i: u64 = 0
-        while i < view.len() {
-            if view[i] == '\n' {
-                let end = i
-                if end > 0 && view[end - 1] == '\r' {
-                    end -= 1
-                }
-                let line = std.text.from_utf8_lossy(view[0..end])
-                let rest = std.bytes.Bytes.new()
-                if i + 1 < view.len() {
-                    rest.push_bytes(view[i + 1..])
-                }
-                conn.buf = rest
-                return .Ok(line)
-            }
-            i += 1
-        }
-        let n = std.sys.Net.recv_upto(conn.fd, mut conn.buf, 4096) catch { e => return .Err("$e") }
-        if n == 0 {
-            return .Err("connection closed by server")
-        }
+priv fn read_line(mut conn: rcurl.tlsnet.Conn) -> Result<str, str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
+    let line = rcurl.tlsnet.read_line(mut conn)?
+    match line {
+        .Some(v) => .Ok(v),
+        .None => .Err("connection closed by server"),
     }
 }
 
-priv fn read_reply(mut conn: FtpConn) -> Result<(u16, str), str> needs { std.sys.Net } {
+priv fn read_reply(mut conn: rcurl.tlsnet.Conn) -> Result<(u16, str), str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
     let first = read_line(mut conn)?
     if first.len() < 3 {
         return .Err("malformed FTP reply: $first")
@@ -135,23 +111,24 @@ priv fn read_reply(mut conn: FtpConn) -> Result<(u16, str), str> needs { std.sys
     .Ok((code, text))
 }
 
-priv fn send_cmd(conn: FtpConn, cmd: str) -> Result<(), str> needs { std.sys.Net } {
+priv fn send_cmd(mut conn: rcurl.tlsnet.Conn, cmd: str) -> Result<(), str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
     let line = cmd.clone()
     line.push("\r\n")
-    rcurl.net.send_all(conn.fd, line)
+    let wire = std.bytes.of_str(line)
+    rcurl.tlsnet.write_all(mut conn, wire.view_of())
 }
 
-priv fn expect_reply(mut conn: FtpConn, expected: u16, what: str) -> Result<str, str> needs { std.sys.Net } {
-    let (code, text) = read_reply(mut conn)?
-    if code == expected {
-        .Ok(text)
-    } else {
-        .Err("$what failed: $text")
+/// Reads the 220 greeting sent by the server.
+priv fn read_greeting(mut conn: rcurl.tlsnet.Conn) -> Result<(), str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
+    let greeting = read_reply(mut conn)?
+    if greeting.0 != 220 {
+        return .Err("FTP greeting failed: ${greeting.1}")
     }
+    .Ok(())
 }
 
-priv fn open_data(mut conn: FtpConn, host: str) -> Result<std.os.Fd, str> needs { std.sys.Host } {
-    match send_cmd(conn, "EPSV") {
+priv fn open_data(mut conn: rcurl.tlsnet.Conn, host: str) -> Result<rcurl.tlsnet.Conn, str> needs { std.sys.Host, tls.Tls } {
+    match send_cmd(mut conn, "EPSV") {
         .Ok(_) => (),
         .Err(e) => return .Err("$e"),
     }
@@ -166,12 +143,13 @@ priv fn open_data(mut conn: FtpConn, host: str) -> Result<std.os.Fd, str> needs 
             if bar != std.u64.MAX {
                 let port64: u64 = rcurl.common.parse_u64(rest[0..bar].clone()) ?? 0
                 if port64 > 0 && port64 <= 65535 {
-                    return rcurl.net.connect_host(host.clone(), port64.to_u16(), 10_000)
+                    let fd = rcurl.net.connect_host(host.clone(), port64.to_u16(), 10_000)?
+                    return .Ok(rcurl.tlsnet.plain_from_fd(move fd))
                 }
             }
         }
     }
-    match send_cmd(conn, "PASV") {
+    match send_cmd(mut conn, "PASV") {
         .Ok(_) => (),
         .Err(e) => return .Err("$e"),
     }
@@ -201,17 +179,8 @@ priv fn open_data(mut conn: FtpConn, host: str) -> Result<std.os.Fd, str> needs 
     } else {
         "${h1}.${h2}.${h3}.${h4}"
     }
-    rcurl.net.connect_host(addr, port, 10_000)
-}
-
-priv fn read_data(fd: std.os.Fd) -> Result<std.bytes.Bytes, str> needs { std.sys.Net } {
-    let buf = std.bytes.Bytes.new()
-    loop {
-        let n = std.sys.Net.recv_upto(fd, mut buf, 16384) catch { e => return .Err("$e") }
-        if n == 0 {
-            return .Ok(buf)
-        }
-    }
+    let fd = rcurl.net.connect_host(addr, port, 10_000)?
+    .Ok(rcurl.tlsnet.plain_from_fd(move fd))
 }
 
 priv fn apply_range(data: Vec<u8>, spec: str) -> Result<Vec<u8>, str> {
@@ -259,35 +228,7 @@ priv fn apply_range(data: Vec<u8>, spec: str) -> Result<Vec<u8>, str> {
     .Ok(out)
 }
 
-priv fn close_conn(move conn: FtpConn) needs { std.sys.Net } {
-    let FtpConn { fd, buf } = conn
-    let _ = buf
-    std.sys.Net.close_quiet(move fd)
-}
-
-priv fn upload_body(mut conn: FtpConn, data_fd: std.os.Fd, bytes: Vec<u8>, name: str) -> Result<(), str> needs { std.sys.Net } {
-    send_cmd(conn, "STOR $name")?
-    let r1 = read_reply(mut conn)?
-    if r1.0 != 150 && r1.0 != 125 {
-        return .Err("STOR failed: ${r1.1}")
-    }
-    let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(data_fd, bytes)? }
-    match sent {
-        .Ok(_) => .Ok(()),
-        .Err(e) => .Err("$e"),
-    }
-}
-
-priv fn fetch_list_body(mut conn: FtpConn, data_fd: std.os.Fd) -> Result<std.bytes.Bytes, str> needs { std.sys.Net } {
-    send_cmd(conn, "LIST")?
-    let r1 = read_reply(mut conn)?
-    if r1.0 != 150 && r1.0 != 125 {
-        return .Err("LIST failed: ${r1.1}")
-    }
-    read_data(data_fd)
-}
-
-priv fn finish_transfer(mut conn: FtpConn, what: str) -> Result<(), str> needs { std.sys.Net } {
+priv fn finish_transfer(mut conn: rcurl.tlsnet.Conn, what: str) -> Result<(), str> needs { std.sys.Net, tls.Tls, std.sys.Clock } {
     let r = read_reply(mut conn)?
     if r.0 != 226 && r.0 != 250 {
         return .Err("$what failed: ${r.1}")
@@ -295,12 +236,80 @@ priv fn finish_transfer(mut conn: FtpConn, what: str) -> Result<(), str> needs {
     .Ok(())
 }
 
-priv fn ftp_session(mut conn: FtpConn, o: rcurl.cli.CliOptions, parts: FtpUrl) -> Result<(), str> needs { std.sys.Host } {
-    let greeting = read_reply(mut conn)?
-    if greeting.0 != 220 {
-        return .Err("FTP greeting failed: ${greeting.1}")
+/// Upgrades a freshly opened data connection to TLS when `PROT P` is active.
+priv fn secure_data(move d: rcurl.tlsnet.Conn, secure: bool, host: str, roots: tls.TrustStore) -> Result<rcurl.tlsnet.Conn, str> needs { std.sys.Host, tls.Tls } {
+    if !secure {
+        return .Ok(d)
     }
+    let alpn: Vec<str> = []
+    rcurl.tlsnet.upgrade_tls(move d, host, roots, alpn)
+}
 
+/// Sends `STOR`, then writes the payload over the (optionally TLS) data connection.
+priv fn store_on(mut conn: rcurl.tlsnet.Conn, move data: rcurl.tlsnet.Conn, bytes: Vec<u8>, name: str, secure: bool, host: str, roots: tls.TrustStore) -> Result<(), str> needs { std.sys.Host, std.sys.Net, tls.Tls, std.sys.Clock } {
+    match send_cmd(mut conn, "STOR $name") {
+        .Ok(_) => (),
+        .Err(e) => {
+            rcurl.tlsnet.close(move data)
+            return .Err("$e")
+        }
+    }
+    let r1 = match read_reply(mut conn) {
+        .Ok(v) => v,
+        .Err(e) => {
+            rcurl.tlsnet.close(move data)
+            return .Err("$e")
+        }
+    }
+    if r1.0 != 150 && r1.0 != 125 {
+        rcurl.tlsnet.close(move data)
+        return .Err("STOR failed: ${r1.1}")
+    }
+    let dconn = match secure_data(move data, secure, host, roots) {
+        .Ok(d) => d,
+        .Err(e) => return .Err("$e"),
+    }
+    let dc = dconn
+    let written = rcurl.tlsnet.write_all(mut dc, bytes.view_of())
+    rcurl.tlsnet.close(move dc)
+    written?
+    finish_transfer(mut conn, "STOR")
+}
+
+/// Sends `LIST`, then reads the directory listing from the (optionally TLS) data connection.
+priv fn list_from(mut conn: rcurl.tlsnet.Conn, move data: rcurl.tlsnet.Conn, secure: bool, host: str, roots: tls.TrustStore) -> Result<Vec<u8>, str> needs { std.sys.Host, std.sys.Net, tls.Tls, std.sys.Clock } {
+    match send_cmd(mut conn, "LIST") {
+        .Ok(_) => (),
+        .Err(e) => {
+            rcurl.tlsnet.close(move data)
+            return .Err("$e")
+        }
+    }
+    let r1 = match read_reply(mut conn) {
+        .Ok(v) => v,
+        .Err(e) => {
+            rcurl.tlsnet.close(move data)
+            return .Err("$e")
+        }
+    }
+    if r1.0 != 150 && r1.0 != 125 {
+        rcurl.tlsnet.close(move data)
+        return .Err("LIST failed: ${r1.1}")
+    }
+    let dconn = match secure_data(move data, secure, host, roots) {
+        .Ok(d) => d,
+        .Err(e) => return .Err("$e"),
+    }
+    let dc = dconn
+    let fetched = rcurl.tlsnet.read_to_eof(mut dc)
+    rcurl.tlsnet.close(move dc)
+    let body = fetched?
+    finish_transfer(mut conn, "LIST")?
+    .Ok(body)
+}
+
+/// Runs the FTP session after the 220 greeting has been consumed.
+priv fn ftp_session(mut conn: rcurl.tlsnet.Conn, o: rcurl.cli.CliOptions, parts: FtpUrl, secure: bool, roots: tls.TrustStore) -> Result<(), str> needs { std.sys.Host, tls.Tls } {
     let user: str = ""
     let pass: str = ""
     match o.authority {
@@ -320,10 +329,10 @@ priv fn ftp_session(mut conn: FtpConn, o: rcurl.cli.CliOptions, parts: FtpUrl) -
             }
         }
     }
-    send_cmd(conn, "USER $user")?
+    send_cmd(mut conn, "USER $user")?
     let ur = read_reply(mut conn)?
     if ur.0 == 331 {
-        send_cmd(conn, "PASS $pass")?
+        send_cmd(mut conn, "PASS $pass")?
         let pr = read_reply(mut conn)?
         if pr.0 != 230 && pr.0 != 202 {
             return .Err("Login error with credentials from URL: ${pr.1}")
@@ -332,13 +341,27 @@ priv fn ftp_session(mut conn: FtpConn, o: rcurl.cli.CliOptions, parts: FtpUrl) -
         return .Err("Login error: ${ur.1}")
     }
 
+    if secure {
+        // Protect the data channel with TLS (explicit FTPS, `PROT P`).
+        send_cmd(mut conn, "PBSZ 0")?
+        let pb = read_reply(mut conn)?
+        if pb.0 != 200 {
+            return .Err("PBSZ failed: ${pb.1}")
+        }
+        send_cmd(mut conn, "PROT P")?
+        let pt = read_reply(mut conn)?
+        if pt.0 != 200 {
+            return .Err("PROT P failed: ${pt.1}")
+        }
+    }
+
     let cwd_path: str = parts.path.clone()
-    send_cmd(conn, "CWD $cwd_path")?
+    send_cmd(mut conn, "CWD $cwd_path")?
     let cw = read_reply(mut conn)?
     if cw.0 != 250 {
         return .Err("CWD failed: ${cw.1}")
     }
-    send_cmd(conn, "TYPE I")?
+    send_cmd(mut conn, "TYPE I")?
     let tr = read_reply(mut conn)?
     if tr.0 != 200 {
         return .Err("TYPE I failed: ${tr.1}")
@@ -348,25 +371,20 @@ priv fn ftp_session(mut conn: FtpConn, o: rcurl.cli.CliOptions, parts: FtpUrl) -
         let upload_path: str = o.upload_file ?? ""
         let bytes: Vec<u8> = std.sys.Fs.read(upload_path.clone()) catch { e => return .Err("$e") }
         let name = rcurl.fsutil.base_name(upload_path.clone())
-        let data_fd: std.os.Fd = open_data(mut conn, parts.host.clone())?
-        let uploaded = upload_body(mut conn, data_fd, bytes, name)
-        std.sys.Net.close_quiet(move data_fd)
-        uploaded?
-        finish_transfer(mut conn, "STOR")?
+        let data = open_data(mut conn, parts.host.clone())?
+        store_on(mut conn, move data, bytes, name, secure, parts.host.clone(), roots.clone())?
     } else if o.quote is .Some(_) {
         let quote: str = o.quote ?? ""
-        send_cmd(conn, "SITE $quote")?
+        send_cmd(mut conn, "SITE $quote")?
         let r = read_reply(mut conn)?
         if r.0 < 200 || r.0 >= 300 {
             return .Err("SITE failed: ${r.1}")
         }
     } else {
-        let data_fd: std.os.Fd = open_data(mut conn, parts.host.clone())?
-        let fetched = fetch_list_body(mut conn, data_fd)
-        std.sys.Net.close_quiet(move data_fd)
-        let data = fetched?
-        finish_transfer(mut conn, "LIST")?
-        let list_text = std.text.from_utf8_lossy(data.view_of())
+        let data = open_data(mut conn, parts.host.clone())?
+        let fetched = list_from(mut conn, move data, secure, parts.host.clone(), roots.clone())
+        let raw = fetched?
+        let list_text = std.text.from_utf8_lossy(raw.view_of())
         let lines: Vec<str> = list_text.lines()
         let listed: Vec<u8> = std.bytes.of_str(rcurl.common.join(lines, "\n"))
         let item: Vec<u8> = listed
@@ -387,7 +405,7 @@ priv fn ftp_session(mut conn: FtpConn, o: rcurl.cli.CliOptions, parts: FtpUrl) -
         }
     }
 
-    match send_cmd(conn, "QUIT") {
+    match send_cmd(mut conn, "QUIT") {
         .Ok(_) => {
             let _ = read_reply(mut conn)
         }
@@ -396,8 +414,96 @@ priv fn ftp_session(mut conn: FtpConn, o: rcurl.cli.CliOptions, parts: FtpUrl) -
     .Ok(())
 }
 
-/// Runs an FTP request; FTPS and SFTP are delegated to the system curl.
-pub fn run(o: rcurl.cli.CliOptions, url: str) -> u8 needs { std.sys.Host } {
+/// Reads the greeting and upgrades the control connection with `AUTH TLS`.
+priv fn ftps_start(move conn: rcurl.tlsnet.Conn, host: str, roots: tls.TrustStore) -> Result<rcurl.tlsnet.Conn, str> needs { std.sys.Host, tls.Tls } {
+    let c = conn
+    match read_greeting(mut c) {
+        .Ok(_) => (),
+        .Err(e) => {
+            rcurl.tlsnet.close(move c)
+            return .Err("$e")
+        }
+    }
+    match send_cmd(mut c, "AUTH TLS") {
+        .Ok(_) => (),
+        .Err(e) => {
+            rcurl.tlsnet.close(move c)
+            return .Err("$e")
+        }
+    }
+    let reply = match read_reply(mut c) {
+        .Ok(v) => v,
+        .Err(e) => {
+            rcurl.tlsnet.close(move c)
+            return .Err("$e")
+        }
+    }
+    if reply.0 != 234 {
+        rcurl.tlsnet.close(move c)
+        return .Err("AUTH TLS failed: ${reply.1}")
+    }
+    let alpn: Vec<str> = []
+    rcurl.tlsnet.upgrade_tls(move c, host, roots, alpn)
+}
+
+priv fn load_roots(o: rcurl.cli.CliOptions) -> Result<tls.TrustStore, str> needs { std.sys.Fs, std.sys.TlsRoots } {
+    match o.cert_path {
+        .Some(p) => rcurl.tlsnet.roots_from_pem_file(p.clone()),
+        .None => rcurl.tlsnet.system_roots(),
+    }
+}
+
+priv fn run_ftps(o: rcurl.cli.CliOptions, _url: str) -> u8 needs { std.sys.Host, tls.Tls, std.sys.Fs, std.sys.TlsRoots } {
+    if o.insecure {
+        rcurl.common.errln("An error occurred:\ndisabling TLS certificate verification (-k) is not supported by the native Blood client")
+        return 1
+    }
+    let target_url: str = match o.url {
+        .Some(u) => u.clone(),
+        .None => "",
+    }
+    let parts = match parse_url(target_url) {
+        .Ok(p) => p,
+        .Err(e) => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let trust = match load_roots(o.clone()) {
+        .Ok(r) => r,
+        .Err(e) => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let plain = match rcurl.tlsnet.connect_plain(parts.host.clone(), parts.port) {
+        .Ok(v) => v,
+        .Err(e) => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let conn = match ftps_start(move plain, parts.host.clone(), trust.clone()) {
+        .Ok(c) => c,
+        .Err(e) => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let session = ftp_session(mut conn, o, parts, true, trust)
+    rcurl.tlsnet.close(move conn)
+    match session {
+        .Ok(_) => 0,
+        .Err(message) => {
+            rcurl.common.errln("An error occurred:\n$message")
+            1
+        }
+    }
+}
+
+/// Runs an FTP/FTPS request with the native Blood client. `sftp://` reports unsupported
+/// (it would need an SSH implementation); no external `curl` process is used.
+pub fn run(o: rcurl.cli.CliOptions, url: str) -> u8 needs { std.sys.Host, tls.Tls, std.sys.Fs, std.sys.TlsRoots } {
     let scheme = rcurl.common.lower(match o.url {
         .Some(u) => {
             let sep: u64 = u.find("://") ?? std.u64.MAX
@@ -405,6 +511,13 @@ pub fn run(o: rcurl.cli.CliOptions, url: str) -> u8 needs { std.sys.Host } {
         }
         .None => "",
     })
+    if scheme == "sftp" {
+        rcurl.common.errln("An error occurred:\nsftp:// is not supported by the native Blood client (no SSH implementation)")
+        return 1
+    }
+    if scheme == "ftps" {
+        return run_ftps(o, url)
+    }
     if scheme != "ftp" {
         return rcurl.external.run(o)
     }
@@ -420,16 +533,24 @@ pub fn run(o: rcurl.cli.CliOptions, url: str) -> u8 needs { std.sys.Host } {
             return 1
         }
     }
-    let fd = match rcurl.net.connect_host(parts.host.clone(), parts.port, 30_000) {
+    let conn = match rcurl.tlsnet.connect_plain(parts.host.clone(), parts.port) {
         .Ok(v) => v,
         .Err(e) => {
             rcurl.common.errln("An error occurred:\n$e")
             return 1
         }
     }
-    let conn = FtpConn { fd, buf: std.bytes.Bytes.new() }
-    let session = ftp_session(mut conn, o, parts)
-    close_conn(move conn)
+    let c = conn
+    match read_greeting(mut c) {
+        .Ok(_) => (),
+        .Err(e) => {
+            rcurl.tlsnet.close(move c)
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let session = ftp_session(mut c, o, parts, false, tls.TrustStore.new())
+    rcurl.tlsnet.close(move c)
     match session {
         .Ok(_) => 0,
         .Err(message) => {
