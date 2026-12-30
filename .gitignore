@@ -2,6 +2,9 @@
 dist/
 target/
 
+# Vendored packages (fetched locally, not tracked)
+vendor/
+
 # Runtime logs and generated reports
 logs/
 *.html
