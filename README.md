@@ -99,8 +99,9 @@ formats are ported from the Rust implementation:
 - **`pull`** – scans for `.git` roots with the vendored `walk` package (ignores + skip list),
   parses remotes/HEAD/upstream from `.git/config` and `.git/HEAD`, prefers the tracked upstream,
   supports `--dry-run`, `-j N` (parallel `git pull --no-edit` with captured output via
-  `par_map`, `GIT_TERMINAL_PROMPT=0`) and serial `-j 1` with inherited stdio, classifies common
-  git failures, and prints the same summary/failure/skip/manual-command blocks.
+  `for_n_unordered` bounded to N concurrent workers; each repository is printed as soon as its
+  pull finishes, `GIT_TERMINAL_PROMPT=0`) and serial `-j 1` with inherited stdio, classifies
+  common git failures, and prints the same summary/failure/skip/manual-command blocks.
 - **`git`** – collects repository data with the vendored pure-Blood `git` package
   (object store, commit/tree/tag parsing, rev walk and tree/blob diffs; no `git` subprocess),
   reproduces the statistics model (`git_base_info`, commit histograms, author totals and monthly

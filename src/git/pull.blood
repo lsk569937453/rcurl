@@ -56,6 +56,14 @@ pub struct SkippedRepo {
     pub reason: str,
 }
 
+/// Shared progress and outcome counters for concurrent `git pull` workers.
+struct PullAggregate {
+    ordinal: u64,
+    pulled: u64,
+    failures: Vec<PullFailure>,
+    fatal: bool,
+}
+
 pub struct RepoMeta {
     pub remotes: Vec<(str, str)>,
     pub branch: Option<str>,
@@ -696,35 +704,46 @@ pub fn run(keyword_arg: str, target: str, dry_run: bool, jobs: u16) -> u8 needs 
             }
         }
         rcurl.common.outln("Pulling ${pending.len()} repositories with ${workers_eff} workers (non-interactive; use -j 1 for interactive prompts)...")
-        let attempts: Vec<PullAttempt> = std.tasks.par_map(pending, { job => run_captured_job(job) })
-        let ordinal: u64 = 0
-        for attempt in attempts {
-            ordinal += 1
-            print_parallel_attempt(attempt, ordinal, total)
-            match attempt.result {
-                .Pulled { .. } => pulled += 1,
-                .Failed { reason, output } => {
-                    let kind = classify(output)
-                    let output_opt: Option<str> = if output.trim().len() > 0 { .Some(output.clone()) } else { .None }
-                    failures.push(PullFailure {
-                        path: attempt.job.path.clone(),
-                        remote: attempt.job.remote.clone(),
-                        url: attempt.job.url.clone(),
-                        branch: attempt.job.branch.clone(),
-                        status: reason.clone(),
-                        kind,
-                        output: output_opt,
-                        manual: manual_command(attempt.job.path, attempt.job.args),
-                    })
-                }
-                .SpawnFailed { error } => {
-                    if !fatal {
-                        rcurl.common.errln("An error occurred:\npull: failed to run git ($error). Is git installed and on PATH?")
+        let aggregate = std.sync.Mutex.new(move PullAggregate {
+            ordinal: 0,
+            pulled: 0,
+            failures: Vec.new<PullFailure>(),
+            fatal: false,
+        })
+        std.tasks.for_n_unordered(pending.len(), workers_eff, { i =>
+            let attempt = run_captured_job(pending[i])
+            aggregate.with { mut agg => {
+                agg.ordinal += 1
+                print_parallel_attempt(attempt, agg.ordinal, total)
+                match attempt.result {
+                    .Pulled { .. } => agg.pulled += 1,
+                    .Failed { reason, output } => {
+                        let kind = classify(output)
+                        let output_opt: Option<str> = if output.trim().len() > 0 { .Some(output.clone()) } else { .None }
+                        agg.failures.push(PullFailure {
+                            path: attempt.job.path.clone(),
+                            remote: attempt.job.remote.clone(),
+                            url: attempt.job.url.clone(),
+                            branch: attempt.job.branch.clone(),
+                            status: reason.clone(),
+                            kind,
+                            output: output_opt,
+                            manual: manual_command(attempt.job.path, attempt.job.args),
+                        })
                     }
-                    fatal = true
+                    .SpawnFailed { error } => {
+                        if !agg.fatal {
+                            rcurl.common.errln("An error occurred:\npull: failed to run git ($error). Is git installed and on PATH?")
+                        }
+                        agg.fatal = true
+                    }
                 }
-            }
-        }
+            } }
+        })
+        let final_aggregate = std.sync.Mutex.into_inner(move aggregate)
+        pulled = final_aggregate.pulled
+        failures = final_aggregate.failures
+        fatal = final_aggregate.fatal
     }
 
     print_summary(scanned, total, planned, pulled, failures, skipped, aborted, target, keyword, dry_run, start.elapsed_ms())
