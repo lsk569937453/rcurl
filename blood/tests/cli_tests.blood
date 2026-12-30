@@ -1,0 +1,105 @@
+namespace rcurl.tests
+
+test "parse a plain URL request with options" {
+    let o = rcurl.cli.parse(["http://example.com/path", "-X", "POST", "-d", "a=1", "-H", "X-Test: yes", "-v"])?
+    assert o.url is .Some("http://example.com/path")
+    assert o.method is .Some("POST")
+    assert o.data is .Some("a=1")
+    assert o.headers.len() == 1
+    assert o.verbosity == 1
+}
+
+test "double verbose and combined short flags" {
+    let o = rcurl.cli.parse(["-vv", "-k", "https://example.com"])?
+    assert o.verbosity == 2
+    assert o.insecure
+    assert o.url is .Some("https://example.com")
+}
+
+test "quick commands parse shorthands and defaults" {
+    let disk = rcurl.cli.parse(["d", "D:/tmp"])?
+    match disk.quick {
+        .Some(rcurl.cli.QuickCommand.Disk { target }) => assert target == "D:/tmp",
+        _ => assert false,
+    }
+    let count = rcurl.cli.parse(["c"])?
+    match count.quick {
+        .Some(rcurl.cli.QuickCommand.Count { target }) => assert target == ".",
+        _ => assert false,
+    }
+    let pull = rcurl.cli.parse(["pull", "owner", "."])?
+    match pull.quick {
+        .Some(rcurl.cli.QuickCommand.Pull { keyword, target, dry_run, jobs }) => {
+            assert keyword == "owner"
+            assert target == "."
+            assert !dry_run
+            assert jobs == 4
+        }
+        _ => assert false,
+    }
+}
+
+test "lt options parse durations and reject conflicts" {
+    let ok = rcurl.cli.parse(["lt", "http://example.com", "-c", "4", "-d", "2s", "-H", "X-A: b"])?
+    match ok.quick {
+        .Some(rcurl.cli.QuickCommand.Lt { concurrency, duration_ms, headers, timeout_ms, .. }) => {
+            assert concurrency == 4
+            assert duration_ms is .Some(2000)
+            assert headers.len() == 1
+            assert timeout_ms == 500
+        }
+        _ => assert false,
+    }
+    let conflict = match (try rcurl.cli.parse(["lt", "http://example.com", "-d", "1s", "-r", "5"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert conflict
+    let bad_url = match (try rcurl.cli.parse(["lt", "ftp://example.com"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert bad_url
+}
+
+test "port and clean options parse" {
+    let port = rcurl.cli.parse(["port", "3000", "--kill"])?
+    match port.quick {
+        .Some(rcurl.cli.QuickCommand.Port { port, kill }) => {
+            assert port is .Some(3000)
+            assert kill
+        }
+        _ => assert false,
+    }
+    let clean = rcurl.cli.parse(["cl", ".", "-y"])?
+    match clean.quick {
+        .Some(rcurl.cli.QuickCommand.Clean { target, yes }) => {
+            assert target == "."
+            assert yes
+        }
+        _ => assert false,
+    }
+}
+
+test "cli missing arguments and unknown flags fail" {
+    let missing = match (try rcurl.cli.parse(["ping"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert missing
+    let unknown = match (try rcurl.cli.parse(["--definitely-not-a-flag"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert unknown
+    let extra = match (try rcurl.cli.parse(["http://a", "http://b"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert extra
+    let jobs0 = match (try rcurl.cli.parse(["pull", "kw", ".", "-j", "0"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert jobs0
+}

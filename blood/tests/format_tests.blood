@@ -1,0 +1,59 @@
+namespace rcurl.tests
+
+test "formatting helpers" {
+    assert rcurl.common.format_bytes(512) == "512 B"
+    assert rcurl.common.format_bytes(1536) == "1.50 KB"
+    assert rcurl.common.format_bytes(1048576) == "1.00 MB"
+    assert rcurl.common.format_lt_duration(500) == "500ms"
+    assert rcurl.common.format_lt_duration(30000) == "30s"
+    assert rcurl.common.format_lt_duration(60000) == "1m"
+    assert rcurl.common.format_lt_duration(90000) == "90s"
+    assert rcurl.common.format_lt_duration(86400000) == "1d"
+    assert rcurl.common.format_duration_ms(950) == "950ms"
+    assert rcurl.common.format_duration_ms(1500) == "1.50s"
+    assert rcurl.common.format_duration_ms(65000) == "1m 5.00s"
+    assert rcurl.common.pad_left("7", 3) == "  7"
+    assert rcurl.common.pad_right("ab", 4) == "ab  "
+}
+
+test "duration parser accepts the documented units" {
+    assert rcurl.common.parse_duration_ms("30s") is .Ok(30000)
+    assert rcurl.common.parse_duration_ms("500ms") is .Ok(500)
+    assert rcurl.common.parse_duration_ms("10m") is .Ok(600000)
+    assert rcurl.common.parse_duration_ms("1d") is .Ok(86400000)
+    assert rcurl.common.parse_duration_ms("10") is .Err(_)
+    assert rcurl.common.parse_duration_ms("1h") is .Err(_)
+}
+
+test "display width and truncation handle multibyte text" {
+    assert rcurl.common.display_width("ab") == 2
+    assert rcurl.common.display_width("中文") == 4
+    let t = rcurl.common.truncate_for_display("abcdefghij", 6)
+    assert t == "abc..."
+    let cjk = rcurl.common.truncate_for_display("中文中文中文", 8)
+    assert rcurl.common.display_width(cjk) <= 8
+    assert cjk.ends_with("...")
+}
+
+test "path helpers" {
+    assert rcurl.fsutil.base_name("a/b/c.txt") == "c.txt"
+    assert rcurl.fsutil.base_name("a/b/") == "b"
+    assert rcurl.fsutil.extension_of("a/b/C.RS") == "rs"
+    assert rcurl.fsutil.extension_of(".gitignore") == ""
+    assert rcurl.fsutil.relative_to("root", "root/sub/dir") == "sub/dir"
+    assert rcurl.fsutil.relative_to("root", "other") == "other"
+    assert rcurl.fsutil.path_segments("a/b\\c").len() == 3
+    assert rcurl.fsutil.is_clean_name("node_modules")
+    assert rcurl.fsutil.is_clean_name("target-debug")
+    assert !rcurl.fsutil.is_clean_name("src")
+    assert rcurl.fsutil.is_count_skip_dir("target")
+    assert rcurl.fsutil.is_pull_skip_dir(".venv")
+}
+
+test "json and html escaping" {
+    let j = rcurl.common.json_escape("a\"b\\c\nd\te")
+    assert j == "a\\\"b\\\\c\\nd\\te"
+    let h = rcurl.common.html_escape("a<b>&\"c")
+    assert h == "a&lt;b&gt;&amp;&quot;c"
+    assert rcurl.common.json_escape("plain") == "plain"
+}

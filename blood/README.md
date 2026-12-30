@@ -11,10 +11,37 @@ be compared while the rewrite settles.
 |---|---|
 | `workspace.blood` | Workspace root: the `blood` app package plus vendored first-party packages |
 | `blood/package.blood` | The `rcurl` package manifest (`entry: rcurl.main`, deps and FFI/caps) |
-| `blood/src/` | All rcurl Blood sources (namespace `rcurl.*`) |
-| `blood/src/rcurl_tests.blood` | Unit tests for CLI parsing, history, formatting, parsers, etc. |
+| `blood/src/` | Source code (namespace `rcurl.*`), grouped by module (see the tree below) |
+| `blood/tests/` | Unit tests (`*_tests.blood`, namespace `rcurl.tests`), kept out of `src/` |
 | `vendor/` | Pinned copies of the Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.26 |
 | `tools/*_server.py` | Local HTTP / telnet / FTP servers used to verify the commands by hand |
+
+### Source layout
+
+```text
+blood/
+├─ package.blood            # package manifest (no `src` restriction so tests/ is discovered too)
+├─ src/
+│  ├─ main.blood            # entry point (rcurl.main)
+│  ├─ app/                  # dispatch and interactive history picker
+│  ├─ cli/                  # argument parsing, options, help text
+│  ├─ core/                 # shared helpers: formatting, paths, TCP connect/IO, proxy
+│  ├─ history/              # history storage and command reconstruction
+│  ├─ http/                 # HTTP/HTTPS flow, curl fallback, TLS/cert info
+│  ├─ network/              # ping, dns, whois, port, telnet, ftp
+│  ├─ git/                  # git statistics (report + embedded HTML template), pull
+│  ├─ fs/                   # disk, count, clean
+│  └─ loadtest/             # lt load testing
+└─ tests/                   # unit tests, separate from source
+   ├─ cli_tests.blood
+   ├─ history_tests.blood
+   ├─ format_tests.blood
+   └─ module_tests.blood
+```
+
+`blood/src` is organized by feature domain; Blood namespaces (`rcurl.*`) are independent of the
+on-disk paths, so moving a file between folders does not change its API. Tests live under
+`blood/tests/` (`*_tests.blood`) and are skipped by `blood build`.
 
 ## Build, test and lint
 

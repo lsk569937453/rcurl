@@ -1,0 +1,35 @@
+namespace rcurl.tests
+
+test "history command reconstruction mirrors rcurl" {
+    let o = rcurl.cli.parse(["http://example.com", "-X", "POST", "-d", "a=1", "-H", "X: y", "-k", "--time"])?
+    assert rcurl.history.command_from_cli(o) == "rcurl -X POST -d 'a=1' -H 'X: y' -k --time http://example.com"
+    let lt = rcurl.cli.parse(["lt", "http://example.com", "-c", "10", "-r", "20", "--timeout", "2s"])?
+    assert rcurl.history.command_from_cli(lt) == "rcurl lt http://example.com -c 10 -r 20 --timeout 2s"
+    let pull = rcurl.cli.parse(["pull", "kw", ".", "--dry-run"])?
+    assert rcurl.history.command_from_cli(pull) == "rcurl pull kw . --dry-run"
+    let pull8 = rcurl.cli.parse(["pull", "kw", ".", "-j", "8"])?
+    assert rcurl.history.command_from_cli(pull8) == "rcurl pull kw . -j 8"
+}
+
+test "history display truncates around the middle" {
+    assert rcurl.history.display_command("rcurl https://example.com", 100) == "rcurl https://example.com"
+    let long: str = "rcurl https://example.com/${rcurl.common.repeat("a", 200)}"
+    let shown = rcurl.history.display_command(long, 60)
+    assert shown.len() <= 60
+    assert shown.contains("...")
+    assert shown.starts_with("rcurl https")
+    let tiny = rcurl.history.display_command("rcurl https://example.com", 3)
+    assert tiny == "..."
+}
+
+test "interactive history filtering is case-insensitive AND" {
+    let entries: Vec<str> = ["rcurl http://example.com", "rcurl -k https://EXAMPLE.com/a", "rcurl ping example.org"]
+    let f = rcurl.interactive.filtered_indices(entries, "EXAMPLE .com")
+    assert f.len() == 2
+    assert f[0] == 0
+    assert f[1] == 1
+    let none = rcurl.interactive.filtered_indices(entries, "nomatch")
+    assert none.len() == 0
+    let all = rcurl.interactive.filtered_indices(entries, "")
+    assert all.len() == 3
+}

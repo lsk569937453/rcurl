@@ -1,0 +1,98 @@
+namespace rcurl.tests
+
+test "http helper functions" {
+    assert rcurl.httpcmd.reason_phrase(200) == "OK"
+    assert rcurl.httpcmd.reason_phrase(404) == "Not Found"
+    assert rcurl.httpcmd.reason_phrase(599) == "<unknown status code>"
+    assert rcurl.httpcmd.url_path("http://example.com/a/b?x=1") == "/a/b"
+    assert rcurl.httpcmd.url_path("http://example.com") == "/"
+    assert rcurl.httpcmd.host_of("https://user@example.com:8443/x") == "example.com"
+    assert rcurl.httpcmd.is_https("https://example.com")
+    assert !rcurl.httpcmd.is_https("http://example.com")
+    assert rcurl.httpcmd.standard_method("PROPFIND") == false
+    assert rcurl.httpcmd.standard_method("get") == true
+}
+
+test "whois server selection" {
+    assert rcurl.whoiscmd.server_for("example.com") == "whois.verisign-grs.com"
+    assert rcurl.whoiscmd.server_for("EXAMPLE.NET") == "whois.verisign-grs.com"
+    assert rcurl.whoiscmd.server_for("example.org") == "whois.pir.org"
+    assert rcurl.whoiscmd.server_for("example.xyz") == "whois.nic.xyz"
+    assert rcurl.whoiscmd.server_for("8.8.8.8") == "whois.arin.net"
+    assert rcurl.whoiscmd.server_for("example.unknownzz") == "whois.iana.org"
+}
+
+test "proxy normalisation" {
+    assert rcurl.proxy.normalize_proxy("http://127.0.0.1:7890") is .Some("127.0.0.1:7890")
+    assert rcurl.proxy.normalize_proxy("http://proxy.example.com") is .Some("proxy.example.com:80")
+    assert rcurl.proxy.normalize_proxy("https://proxy.example.com") is .Some("proxy.example.com:443")
+    assert rcurl.proxy.normalize_proxy("socks5://127.0.0.1:1080") is .None
+    assert rcurl.proxy.normalize_proxy("host:3128") is .Some("host:3128")
+}
+
+test "ftp url parsing" {
+    match rcurl.ftpcmd.parse_url("ftp://user:pass@example.com:2121/pub/file.txt") {
+        .Ok(u) => {
+            assert u.scheme == "ftp"
+            assert u.host == "example.com"
+            assert u.port == 2121
+            assert u.user == "user"
+            assert u.pass is .Some("pass")
+            assert u.path == "/pub/file.txt"
+        }
+        .Err(_) => assert false,
+    }
+    match rcurl.ftpcmd.parse_url("ftp://example.com") {
+        .Ok(plain) => {
+            assert plain.port == 21
+            assert plain.path == "/"
+            assert plain.pass is .None
+        }
+        .Err(_) => assert false,
+    }
+}
+
+test "lt quantile uses nearest rank" {
+    let vals: Vec<u64> = []
+    for v in [10u64, 20, 30, 40, 50] {
+        vals.push(v)
+    }
+    assert rcurl.ltcmd.quantile(vals, 50) == 30
+    assert rcurl.ltcmd.quantile(vals, 90) == 50
+    assert rcurl.ltcmd.quantile(vals, 99) == 50
+    assert rcurl.ltcmd.quantile([1u64], 50) == 1
+}
+
+test "pull classification and arguments" {
+    assert rcurl.pullcmd.classify("fatal: could not read Username for 'https://x': terminal prompts disabled") is .Authentication
+    assert rcurl.pullcmd.classify("error: Your local changes to the following files would be overwritten by merge:") is .LocalChanges
+    assert rcurl.pullcmd.classify("CONFLICT (content): Merge conflict in src/main.rs") is .Conflict
+    assert rcurl.pullcmd.classify("fatal: Need to specify how to reconcile divergent branches.") is .Diverged
+    assert rcurl.pullcmd.classify("fatal: couldn't find remote ref main") is .RemoteMissing
+    assert rcurl.pullcmd.classify("fatal: unable to access 'x': Could not resolve host: github.com") is .Network
+    assert rcurl.pullcmd.classify("fatal: something else") is .Other
+    assert rcurl.pullcmd.pull_args(true, "origin", .Some("main")) is .Some(_)
+    match rcurl.pullcmd.pull_args(false, "upstream", .Some("dev")) {
+        .Some(args) => {
+            assert args.len() == 2
+            assert args[0] == "upstream"
+            assert args[1] == "dev"
+        }
+        .None => assert false,
+    }
+    assert rcurl.pullcmd.pull_args(false, "origin", .None) is .None
+    assert rcurl.pullcmd.effective_workers(8, 3) == 3
+    assert rcurl.pullcmd.effective_workers(4, 10) == 4
+    assert rcurl.pullcmd.effective_workers(1, 10) == 1
+    assert rcurl.pullcmd.effective_workers(4, 0) == 1
+    assert rcurl.pullcmd.exit_text(.Code { code: 1 }) == "exit code 1"
+    assert rcurl.pullcmd.manual_command("a b", ["upstream", "dev"]) == "git -C \"a b\" pull --no-edit upstream dev"
+    assert rcurl.pullcmd.captured_output_text("Already up to date.", "warning") == "Already up to date.\nwarning"
+    assert rcurl.pullcmd.captured_output_text("line\n", "error") == "line\nerror"
+    assert rcurl.pullcmd.captured_output_text("", "only stderr") == "only stderr"
+}
+
+test "git statistics helpers" {
+    assert rcurl.gitstats.contains_str_list(["a", "b"], "b")
+    assert !rcurl.gitstats.contains_str_list(["a", "b"], "c")
+}

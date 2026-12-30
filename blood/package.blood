@@ -2,7 +2,6 @@ Package {
     name: "rcurl"
     version: "0.0.36"
     entry: "rcurl.main"
-    src: "src"
     ffi: Ffi {}
     deps: [
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
