@@ -1,0 +1,771 @@
+namespace rcurl.cli
+
+pub const VERSION: str = "0.0.36"
+pub const DEFAULT_PULL_JOBS: u16 = 4
+pub const MAX_REDIRECTS: u8 = 10
+
+/// A command line parse failure, reported with exit code 2.
+pub struct CliError {
+    pub message: str,
+}
+
+/// One of rcurl's quick commands.
+pub enum QuickCommand {
+    Ping { target: str }
+    Disk { target: str }
+    Count { target: str }
+    Git { target: str }
+    Telnet { host: str, port: u16 }
+    Ns { domain: str }
+    Whois { target: str }
+    Port { port: Option<u16>, kill: bool }
+    Lt {
+        url: str
+        concurrency: u16
+        duration_ms: Option<u64>
+        requests: u64
+        headers: Vec<(str, str)>
+        body: Option<str>
+        timeout_ms: u64
+    }
+    Clean { target: str, yes: bool }
+    Pull { keyword: str, target: str, dry_run: bool, jobs: u16 }
+}
+
+/// Parsed command line options for the HTTP request mode and shared global options.
+pub struct CliOptions {
+    pub url: Option<str> = .None
+    pub method: Option<str> = .None
+    pub data: Option<str> = .None
+    pub form: Vec<str> = []
+    pub headers: Vec<str> = []
+    pub cert_path: Option<str> = .None
+    pub authority: Option<str> = .None
+    pub user_agent: Option<str> = .None
+    pub cookie: Option<str> = .None
+    pub referer: Option<str> = .None
+    pub output: Option<str> = .None
+    pub upload_file: Option<str> = .None
+    pub quote: Option<str> = .None
+    pub insecure: bool = false
+    pub head: bool = false
+    pub range: Option<str> = .None
+    pub verbosity: u8 = 0
+    pub http2: bool = false
+    pub http2_prior_knowledge: bool = false
+    pub noproxy: bool = false
+    pub time: bool = false
+    pub tls_info: bool = false
+    pub cert_info: bool = false
+    pub tls_info_json: bool = false
+    pub cert_info_json: bool = false
+    pub quick: Option<QuickCommand> = .None
+    pub show_help: bool = false
+    pub show_version: bool = false
+}
+
+pub const HELP: str = r#"A modern, feature-rich curl alternative written in Blood
+
+Usage: rcurl [OPTIONS] [URL]
+       rcurl [OPTIONS] <COMMAND> [ARGS...]
+
+Commands:
+  ping, p <target>                 Ping a host to check connectivity
+  disk, d [target]                 Check disk size for a path (default: current directory)
+  count, c [target]                Count lines of code in a directory
+  git, g [target]                  Git statistics report (HTML) for a repository
+  telnet, t <host> <port>          Telnet to a host and port
+  ns <domain>                      DNS lookup (like dig)
+  whois, w <target>                WHOIS lookup for domain registration information
+  port, l [port] [--kill]          List listening ports or find/kill process by port
+  lt <url> [OPTIONS]               HTTP load testing (stress test) for a URL
+  clean, cl [target] [-y]          Clean build artifacts and dependency caches
+  pull, pl <keyword> [target]      Pull every git repository whose remote URL contains <keyword>
+
+Options:
+  -X, --request <method>           Specify request method to use
+  -d, --data <data>                HTTP POST data
+  -F, --form <name=content>        Specify multipart MIME data
+  -H, --header <header>            The http headers
+  -c, --certificate <path>         The pem path
+  -u, --user <user:password>       Server user and password
+  -A, --user-agent <name>          Send User-Agent <name> to server
+  -b, --cookie <data>              The Cookie option
+  -e, --referer <URL>              Referrer URL
+  -o, --output <file>              Write to file instead of stdout
+  -T, --upload-file <file>         Transfer local FILE to destination
+  -Q, --quote <command>            Send command(s) to server before transfer
+  -k, --insecure                   Allow insecure server connections
+  -I, --head                       Show document info only
+  -r, --range <range>              Retrieve only the bytes within RANGE
+  -v, --verbose                    Verbose mode (-v debug, -vv trace)
+      --http2                      Use HTTP/2
+      --http2-prior-knowledge      Use HTTP/2 without HTTP/1.1 Upgrade
+      --noproxy                    Disable use of proxy
+      --time                       Show timing information for request phases
+      --tls-info                   Show TLS handshake information
+      --cert-info                  Show TLS certificate information
+      --tls-info-json              Show TLS handshake information in JSON format
+      --cert-info-json             Show TLS certificate information in JSON format
+      --help                       Print help
+  -V, --version                    Print version
+
+Load test options:
+  -c, --concurrency <N>            Number of concurrent workers (default: 50)
+  -d, --duration <time>            Duration of the test (e.g. 30s, 10m)
+  -r, --requests <N>               Total number of requests (default: 500000)
+  -H, --header <Key:Value>         Add a custom HTTP header (repeatable)
+  -b, --body <body>                Request body; starting with '@' reads a file
+      --timeout <time>             Per-request timeout (e.g. 500ms, 2s; default: 500ms)
+
+Clean options:
+  -y, --yes                        Delete without confirmation
+
+Pull options:
+      --dry-run                    Only list matching repositories; do not run git pull
+  -j, --jobs <N>                   Number of repositories to pull concurrently (default: 4)
+
+Examples:
+  rcurl http://example.com                    # Simple HTTP GET request
+  rcurl https://example.com                   # HTTPS GET request
+  rcurl -k https://example.com                # HTTPS with insecure (skip cert verify)
+  rcurl -X POST -d 'data' http://example.com  # POST with data
+  rcurl -H 'Content-Type: application/json' -d '{"key":"value"}' http://example.com
+  rcurl -o output.html http://example.com     # Save output to file
+  rcurl https://example.com --time            # Show timing breakdown
+  rcurl https://example.com --tls-info        # Show TLS handshake info
+  rcurl https://example.com --cert-info       # Show certificate details
+  rcurl -T file.txt http://example.com/upload # Upload file via PUT
+  rcurl -F 'file=@/path/to/file' http://example.com
+  rcurl ping google.com                       # Ping a host
+  rcurl disk .                                # Check disk size
+  rcurl count .                               # Count lines of code
+  rcurl git .                                 # Git statistics HTML report
+  rcurl telnet example.com 80                 # Telnet to host:port
+  rcurl ns google.com                         # DNS lookup (like dig)
+  rcurl whois google.com                      # WHOIS lookup
+  rcurl port                                  # List all listening ports
+  rcurl port 8080                             # Find process using port 8080
+  rcurl lt http://example.com -c 100 -d 30s   # Load test with 100 concurrency for 30 seconds
+  rcurl clean .                               # Clean build artifacts with confirmation
+  rcurl pull lsk569937453 .                   # Pull matching git repos under current dir
+  rcurl pull lsk569937453 . --dry-run         # Only list matching git repositories
+
+Proxy support: HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY environment variables.
+Project home: https://github.com/lsk569937453/rcurl
+"#
+
+pub fn quick_name(name: str) -> bool {
+    match name {
+        "ping" | "p" | "disk" | "d" | "count" | "c" | "git" | "g" | "telnet" | "t"
+        | "ns" | "whois" | "w" | "port" | "l" | "lt" | "clean" | "cl" | "pull" | "pl" => true,
+        _ => false,
+    }
+}
+
+priv fn need_value(args: [str], i: u64, inline: Option<str>, flag: str) -> Result<(str, u64), CliError> {
+    match inline {
+        .Some(v) => .Ok((v.clone(), i + 1)),
+        .None => {
+            if i + 1 >= args.len() {
+                .Err(CliError { message: "a value is required for '$flag' but none was supplied" })
+            } else {
+                .Ok((args[i + 1].clone(), i + 2))
+            }
+        }
+    }
+}
+
+priv fn optional_output_value(args: [str], i: u64, inline: Option<str>) -> (Option<str>, u64) {
+    match inline {
+        .Some(v) => (.Some(v.clone()), i + 1),
+        .None => {
+            if i + 1 < args.len() {
+                let nxt = args[i + 1]
+                if !(nxt.len() > 1 && nxt.starts_with("-")) {
+                    return (.Some(nxt.clone()), i + 2)
+                }
+            }
+            (.Some("none".clone()), i + 1)
+        }
+    }
+}
+
+priv fn parse_u64_value(s: str, flag: str) -> Result<u64, CliError> {
+    match rcurl.common.parse_u64(s) {
+        .Some(v) => .Ok(v),
+        .None => .Err(CliError { message: "invalid value '$s' for '$flag': invalid digit found in string" }),
+    }
+}
+
+priv fn parse_u16_value(s: str, flag: str) -> Result<u16, CliError> {
+    match rcurl.common.parse_u64(s) {
+        .Some(v) => if v <= 65535u64 {
+            .Ok(v.to_u16())
+        } else {
+            .Err(CliError { message: "invalid value '$s' for '$flag': number too large to fit in target type" })
+        },
+        .None => .Err(CliError { message: "invalid value '$s' for '$flag': invalid digit found in string" }),
+    }
+}
+
+priv fn parse_duration_value(s: str, flag: str) -> Result<u64, CliError> {
+    match rcurl.common.parse_duration_ms(s) {
+        .Ok(ms) => .Ok(ms),
+        .Err(why) => .Err(CliError { message: "invalid value '$s' for '$flag <time>': $why" }),
+    }
+}
+
+priv fn parse_header_pair(s: str) -> Result<(str, str), CliError> {
+    let at: u64 = s.find(":") ?? std.u64.MAX
+    if at == std.u64.MAX {
+        return .Err(CliError { message: "Header must be in 'Key:Value' format" })
+    }
+    let key = s[0..at].trim().clone()
+    let value = s[at + 1..].trim().clone()
+    .Ok((key, value))
+}
+
+/// Validates a load-test URL: only http/https with a host is accepted.
+priv fn validate_lt_url(s: str) -> Result<(), CliError> {
+    let sep: u64 = s.find("://") ?? std.u64.MAX
+    if sep == std.u64.MAX {
+        return .Err(CliError { message: "Invalid URL format: URL must include a scheme (e.g., http:// or https://)" })
+    }
+    let scheme = s[0..sep]
+    if scheme != "http" && scheme != "https" {
+        return .Err(CliError { message: "Invalid URL format: Unsupported scheme: '$scheme'. Only 'http' or 'https' are supported." })
+    }
+    let rest = s[sep + 3..]
+    let end: u64 = 0
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == '/' || b == '?' || b == '#' {
+            break
+        }
+        end += 1
+    }
+    if end == 0 {
+        return .Err(CliError { message: "Invalid URL format: URL must include a host (e.g., 'google.com')" })
+    }
+    .Ok(())
+}
+
+pub fn parse(args: [str]) -> CliOptions fails { CliError } {
+    let o = CliOptions {}
+    let n = args.len()
+    let i: u64 = 0
+    let after_dd = false
+    let positional_index: Option<u64> = .None
+    while i < n {
+        let tok = args[i]
+        if !after_dd && tok == "--" {
+            after_dd = true
+            i += 1
+            continue
+        }
+        if !after_dd && tok.len() > 2 && tok.starts_with("--") {
+            i = parse_long(mut o, args, i)?
+        } else if !after_dd && tok.len() > 1 && tok.starts_with("-") && tok != "-" {
+            i = parse_short(mut o, args, i)?
+        } else {
+            positional_index = .Some(i)
+            break
+        }
+    }
+    if positional_index is .None {
+        return o
+    }
+    let pos_idx: u64 = positional_index ?? 0u64
+    let first = args[pos_idx]
+    if !after_dd && quick_name(first) {
+        return parse_quick(first, args, pos_idx + 1, move o)?
+    }
+    o.url = .Some(first.clone())
+    i = pos_idx + 1
+    let tail_dd = false
+    while i < n {
+        let tok = args[i]
+        if !tail_dd && tok == "--" {
+            tail_dd = true
+            i += 1
+            continue
+        }
+        if !tail_dd && tok.len() > 1 && tok.starts_with("-") && tok != "-" {
+            if tok.len() > 2 && tok.starts_with("--") {
+                i = parse_long(mut o, args, i)?
+            } else {
+                i = parse_short(mut o, args, i)?
+            }
+        } else {
+            fail CliError { message: "unexpected argument '$tok' found" }
+        }
+    }
+    o
+}
+
+priv fn parse_long(mut o: CliOptions, args: [str], i: u64) -> u64 fails { CliError } {
+    let tok = args[i]
+    let eq: u64 = tok.find("=") ?? std.u64.MAX
+    let name: str = if eq != std.u64.MAX { tok[0..eq].clone() } else { tok.clone() }
+    let inline: Option<str> = .None
+    if eq != std.u64.MAX {
+        inline = .Some(tok[eq + 1..].clone())
+    }
+    if name == "--output" {
+        let (val, ni) = optional_output_value(args, i, inline)
+        o.output = val
+        return ni
+    }
+    let sea = match name {
+        "--request" => "method"
+        "--data" => "data"
+        "--form" => "form"
+        "--header" => "header"
+        "--user" => "user"
+        "--user-agent" => "user-agent"
+        "--cookie" => "cookie"
+        "--referer" => "referer"
+        "--upload-file" => "upload-file"
+        "--quote" => "quote"
+        "--range" => "range"
+        "--certificate" => "certificate"
+        _ => ""
+    }
+    if sea != "" {
+        let pair = need_value(args, i, inline, name)?
+        let v = pair.0
+        let ni = pair.1
+        if name == "--request" { o.method = .Some(v) }
+        else if name == "--data" { o.data = .Some(v) }
+        else if name == "--form" { o.form.push(v) }
+        else if name == "--header" { o.headers.push(v) }
+        else if name == "--user" { o.authority = .Some(v) }
+        else if name == "--user-agent" { o.user_agent = .Some(v) }
+        else if name == "--cookie" { o.cookie = .Some(v) }
+        else if name == "--referer" { o.referer = .Some(v) }
+        else if name == "--upload-file" { o.upload_file = .Some(v) }
+        else if name == "--quote" { o.quote = .Some(v) }
+        else if name == "--range" { o.range = .Some(v) }
+        else if name == "--certificate" { o.cert_path = .Some(v) }
+        return ni
+    }
+    if inline is .Some(v) {
+        fail CliError { message: "unexpected value '$v' for '$name' found; no more were expected" }
+    }
+    match name {
+        "--insecure" => { o.insecure = true; i + 1 }
+        "--head" => { o.head = true; i + 1 }
+        "--verbose" => { o.verbosity += 1; i + 1 }
+        "--http2" => { o.http2 = true; i + 1 }
+        "--http2-prior-knowledge" => { o.http2_prior_knowledge = true; i + 1 }
+        "--noproxy" => { o.noproxy = true; i + 1 }
+        "--time" => { o.time = true; i + 1 }
+        "--tls-info" => { o.tls_info = true; i + 1 }
+        "--cert-info" => { o.cert_info = true; i + 1 }
+        "--tls-info-json" => { o.tls_info_json = true; i + 1 }
+        "--cert-info-json" => { o.cert_info_json = true; i + 1 }
+        "--help" => { o.show_help = true; i + 1 }
+        "--version" => { o.show_version = true; i + 1 }
+        _ => fail CliError { message: "unexpected argument '$name' found" }
+    }
+}
+
+priv fn parse_short(mut o: CliOptions, args: [str], i: u64) -> u64 fails { CliError } {
+    let tok = args[i]
+    let j: u64 = 1
+    while j < tok.len() {
+        let c: u8 = tok.byte(j)
+        if c == 'v' {
+            o.verbosity += 1
+            j += 1
+            continue
+        }
+        if c == 'k' {
+            o.insecure = true
+            j += 1
+            continue
+        }
+        if c == 'I' {
+            o.head = true
+            j += 1
+            continue
+        }
+        if c == 'h' {
+            o.show_help = true
+            j += 1
+            continue
+        }
+        if c == 'V' {
+            o.show_version = true
+            j += 1
+            continue
+        }
+        let rest: Option<str> = if j + 1 < tok.len() { .Some(tok[j + 1..].clone()) } else { .None }
+        if c == 'o' {
+            let (val, ni) = optional_output_value(args, i, rest)
+            o.output = val
+            return ni
+        }
+        if c == 'X' || c == 'd' || c == 'F' || c == 'H' || c == 'c' || c == 'u' || c == 'A'
+            || c == 'b' || c == 'e' || c == 'T' || c == 'Q' || c == 'r' {
+            let flag: str = match c {
+                'X' => "-X",
+                'd' => "-d",
+                'F' => "-F",
+                'H' => "-H",
+                'c' => "-c",
+                'u' => "-u",
+                'A' => "-A",
+                'b' => "-b",
+                'e' => "-e",
+                'T' => "-T",
+                'Q' => "-Q",
+                _ => "-r",
+            }
+            let pair = need_value(args, i, rest, flag)?
+            let v = pair.0
+            let ni = pair.1
+            if c == 'X' { o.method = .Some(v) }
+            else if c == 'd' { o.data = .Some(v) }
+            else if c == 'F' { o.form.push(v) }
+            else if c == 'H' { o.headers.push(v) }
+            else if c == 'c' { o.cert_path = .Some(v) }
+            else if c == 'u' { o.authority = .Some(v) }
+            else if c == 'A' { o.user_agent = .Some(v) }
+            else if c == 'b' { o.cookie = .Some(v) }
+            else if c == 'e' { o.referer = .Some(v) }
+            else if c == 'T' { o.upload_file = .Some(v) }
+            else if c == 'Q' { o.quote = .Some(v) }
+            else { o.range = .Some(v) }
+            return ni
+        }
+        fail CliError { message: "unexpected argument '$tok' found" }
+    }
+    i + 1
+}
+
+priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> CliOptions fails { CliError } {
+    let n = args.len()
+    let i: u64 = start
+    let pos: Vec<str> = []
+    let kill = false
+    let dry_run = false
+    let yes = false
+    let jobs_opt: Option<u64> = .None
+    let concurrency_opt: Option<u16> = .None
+    let duration_opt: Option<u64> = .None
+    let requests_opt: Option<u64> = .None
+    let headers: Vec<(str, str)> = []
+    let body_opt: Option<str> = .None
+    let timeout_opt: Option<u64> = .None
+    let after_dd = false
+
+    while i < n {
+        let tok = args[i]
+        if !after_dd && tok == "--" {
+            after_dd = true
+            i += 1
+            continue
+        }
+        let is_long = !after_dd && tok.len() > 2 && tok.starts_with("--")
+        let is_short = !after_dd && tok.len() > 1 && tok.starts_with("-") && tok != "-" && !is_long
+        if !is_long && !is_short {
+            pos.push(tok.clone())
+            i += 1
+            continue
+        }
+        if is_long {
+            let eq: u64 = tok.find("=") ?? std.u64.MAX
+            let name: str = if eq != std.u64.MAX { tok[0..eq].clone() } else { tok.clone() }
+            let inline: Option<str> = .None
+            if eq != std.u64.MAX {
+                inline = .Some(tok[eq + 1..].clone())
+            }
+            if name == "--output" {
+                let (val, ni) = optional_output_value(args, i, inline)
+                o.output = val
+                i = ni
+                continue
+            }
+            if name == "--help" {
+                if inline is .Some(v) {
+                    fail CliError { message: "unexpected value '$v' for '--help' found; no more were expected" }
+                }
+                o.show_help = true
+                i += 1
+                continue
+            }
+            if name == "--kill" && (kind == "port" || kind == "l") {
+                if inline is .Some(v) {
+                    fail CliError { message: "unexpected value '$v' for '--kill' found; no more were expected" }
+                }
+                kill = true
+                i += 1
+                continue
+            }
+            if name == "--dry-run" && (kind == "pull" || kind == "pl") {
+                if inline is .Some(v) {
+                    fail CliError { message: "unexpected value '$v' for '--dry-run' found; no more were expected" }
+                }
+                dry_run = true
+                i += 1
+                continue
+            }
+            if name == "--yes" && (kind == "clean" || kind == "cl") {
+                if inline is .Some(v) {
+                    fail CliError { message: "unexpected value '$v' for '--yes' found; no more were expected" }
+                }
+                yes = true
+                i += 1
+                continue
+            }
+            if name == "--jobs" && (kind == "pull" || kind == "pl") {
+                let pair = need_value(args, i, inline, "--jobs")?
+                jobs_opt = .Some(parse_u64_value(pair.0, "--jobs")?)
+                i = pair.1
+                continue
+            }
+            if (kind == "lt") && name == "--concurrency" {
+                let pair = need_value(args, i, inline, "--concurrency")?
+                concurrency_opt = .Some(parse_u16_value(pair.0, "--concurrency")?)
+                i = pair.1
+                continue
+            }
+            if (kind == "lt") && name == "--duration" {
+                let pair = need_value(args, i, inline, "--duration")?
+                duration_opt = .Some(parse_duration_value(pair.0, "--duration")?)
+                i = pair.1
+                continue
+            }
+            if (kind == "lt") && name == "--requests" {
+                let pair = need_value(args, i, inline, "--requests")?
+                requests_opt = .Some(parse_u64_value(pair.0, "--requests")?)
+                i = pair.1
+                continue
+            }
+            if (kind == "lt") && name == "--header" {
+                let pair = need_value(args, i, inline, "--header")?
+                match parse_header_pair(pair.0) {
+                    .Ok(kv) => headers.push(kv),
+                    .Err(e) => fail e,
+                }
+                i = pair.1
+                continue
+            }
+            if (kind == "lt") && name == "--body" {
+                let pair = need_value(args, i, inline, "--body")?
+                body_opt = .Some(pair.0)
+                i = pair.1
+                continue
+            }
+            if (kind == "lt") && name == "--timeout" {
+                let pair = need_value(args, i, inline, "--timeout")?
+                timeout_opt = .Some(parse_duration_value(pair.0, "--timeout")?)
+                i = pair.1
+                continue
+            }
+            fail CliError { message: "unexpected argument '$name' found" }
+        }
+        // short option cluster
+        let j: u64 = 1
+        let consumed = i + 1
+        let stop = false
+        while j < tok.len() && !stop {
+            let c: u8 = tok.byte(j)
+            if c == 'h' {
+                o.show_help = true
+                j += 1
+                continue
+            }
+            if c == 'y' && (kind == "clean" || kind == "cl") {
+                yes = true
+                j += 1
+                continue
+            }
+            let rest: Option<str> = if j + 1 < tok.len() { .Some(tok[j + 1..].clone()) } else { .None }
+            if c == 'o' {
+                let (val, ni) = optional_output_value(args, i, rest)
+                o.output = val
+                consumed = ni
+                stop = true
+                continue
+            }
+            if c == 'j' && (kind == "pull" || kind == "pl") {
+                let pair = need_value(args, i, rest, "-j")?
+                jobs_opt = .Some(parse_u64_value(pair.0, "--jobs")?)
+                consumed = pair.1
+                stop = true
+                continue
+            }
+            if kind == "lt" && c == 'c' {
+                let pair = need_value(args, i, rest, "-c")?
+                concurrency_opt = .Some(parse_u16_value(pair.0, "--concurrency")?)
+                consumed = pair.1
+                stop = true
+                continue
+            }
+            if kind == "lt" && c == 'd' {
+                let pair = need_value(args, i, rest, "-d")?
+                duration_opt = .Some(parse_duration_value(pair.0, "--duration")?)
+                consumed = pair.1
+                stop = true
+                continue
+            }
+            if kind == "lt" && c == 'r' {
+                let pair = need_value(args, i, rest, "-r")?
+                requests_opt = .Some(parse_u64_value(pair.0, "--requests")?)
+                consumed = pair.1
+                stop = true
+                continue
+            }
+            if kind == "lt" && c == 'H' {
+                let pair = need_value(args, i, rest, "-H")?
+                match parse_header_pair(pair.0) {
+                    .Ok(kv) => headers.push(kv),
+                    .Err(e) => fail e,
+                }
+                consumed = pair.1
+                stop = true
+                continue
+            }
+            if kind == "lt" && c == 'b' {
+                let pair = need_value(args, i, rest, "-b")?
+                body_opt = .Some(pair.0)
+                consumed = pair.1
+                stop = true
+                continue
+            }
+            fail CliError { message: "unexpected argument '$tok' found" }
+        }
+        i = consumed
+    }
+
+    let npos = pos.len()
+
+    if kind == "ping" || kind == "p" {
+        if npos == 0 {
+            fail CliError { message: "the following required arguments were not provided: <TARGET>" }
+        }
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        o.quick = .Some(QuickCommand.Ping { target: pos[0].clone() })
+        return o
+    }
+    if kind == "disk" || kind == "d" {
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        let target: str = if npos == 0 { ".".clone() } else { pos[0].clone() }
+        o.quick = .Some(QuickCommand.Disk { target })
+        return o
+    }
+    if kind == "count" || kind == "c" {
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        let target: str = if npos == 0 { ".".clone() } else { pos[0].clone() }
+        o.quick = .Some(QuickCommand.Count { target })
+        return o
+    }
+    if kind == "git" || kind == "g" {
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        let target: str = if npos == 0 { ".".clone() } else { pos[0].clone() }
+        o.quick = .Some(QuickCommand.Git { target })
+        return o
+    }
+    if kind == "telnet" || kind == "t" {
+        if npos < 2 {
+            let missing: str = if npos == 0 { "<HOST>\n  <PORT>" } else { "<PORT>" }
+            fail CliError { message: "the following required arguments were not provided:\n  $missing" }
+        }
+        if npos > 2 {
+            fail CliError { message: "unexpected argument '${pos[2]}' found" }
+        }
+        let port: u16 = parse_u16_value(pos[1], "<PORT>")?
+        o.quick = .Some(QuickCommand.Telnet { host: pos[0].clone(), port })
+        return o
+    }
+    if kind == "ns" {
+        if npos == 0 {
+            fail CliError { message: "the following required arguments were not provided: <DOMAIN>" }
+        }
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        o.quick = .Some(QuickCommand.Ns { domain: pos[0].clone() })
+        return o
+    }
+    if kind == "whois" || kind == "w" {
+        if npos == 0 {
+            fail CliError { message: "the following required arguments were not provided: <TARGET>" }
+        }
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        o.quick = .Some(QuickCommand.Whois { target: pos[0].clone() })
+        return o
+    }
+    if kind == "port" || kind == "l" {
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        let port: Option<u16> = if npos == 0 { .None } else { .Some(parse_u16_value(pos[0], "<PORT>")?) }
+        o.quick = .Some(QuickCommand.Port { port, kill })
+        return o
+    }
+    if kind == "lt" {
+        if npos == 0 {
+            fail CliError { message: "the following required arguments were not provided: <URL>" }
+        }
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        if duration_opt is .Some(_) && requests_opt is .Some(_) {
+            fail CliError { message: "the argument '--duration <DURATION>' cannot be used with '--requests <REQUESTS>'" }
+        }
+        let url: str = pos[0].clone()
+        validate_lt_url(url)?
+        let concurrency: u16 = concurrency_opt ?? 50
+        let requests: u64 = requests_opt ?? 500000
+        let timeout: u64 = timeout_opt ?? 500
+        o.quick = .Some(QuickCommand.Lt {
+            url,
+            concurrency,
+            duration_ms: duration_opt,
+            requests,
+            headers,
+            body: body_opt,
+            timeout_ms: timeout,
+        })
+        return o
+    }
+    if kind == "clean" || kind == "cl" {
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        let target: str = if npos == 0 { ".".clone() } else { pos[0].clone() }
+        o.quick = .Some(QuickCommand.Clean { target, yes })
+        return o
+    }
+    if kind == "pull" || kind == "pl" {
+        if npos == 0 {
+            fail CliError { message: "the following required arguments were not provided: <KEYWORD>" }
+        }
+        if npos > 2 {
+            fail CliError { message: "unexpected argument '${pos[2]}' found" }
+        }
+        let target: str = if npos == 1 { ".".clone() } else { pos[1].clone() }
+        let jobs64: u64 = jobs_opt ?? DEFAULT_PULL_JOBS.to_u64()
+        if jobs64 == 0 || jobs64 > 65535 {
+            fail CliError { message: "invalid value '$jobs64' for '--jobs <JOBS>': $jobs64 is not in 1..=65535" }
+        }
+        let jobs: u16 = jobs64.to_u16()
+        o.quick = .Some(QuickCommand.Pull { keyword: pos[0].clone(), target, dry_run, jobs })
+        return o
+    }
+    fail CliError { message: "unexpected argument '$kind' found" }
+}

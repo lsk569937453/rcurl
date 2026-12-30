@@ -1,0 +1,520 @@
+namespace rcurl.httpcmd
+
+/// Upper bound on response-to-redirect chains, matching the original value.
+pub const MAX_REDIRECTS: u8 = 10
+
+/// The canonical reason phrase for an HTTP status code.
+pub fn reason_phrase(code: u16) -> str {
+    match code {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        102 => "Processing",
+        103 => "Early Hints",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        203 => "Non-Authoritative Information",
+        204 => "No Content",
+        205 => "Reset Content",
+        206 => "Partial Content",
+        300 => "Multiple Choices",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        305 => "Use Proxy",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        402 => "Payment Required",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        407 => "Proxy Authentication Required",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        410 => "Gone",
+        411 => "Length Required",
+        412 => "Precondition Failed",
+        413 => "Payload Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
+        418 => "I'm a teapot",
+        421 => "Misdirected Request",
+        422 => "Unprocessable Entity",
+        425 => "Too Early",
+        426 => "Upgrade Required",
+        428 => "Precondition Required",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        451 => "Unavailable For Legal Reasons",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
+        506 => "Variant Also Negotiates",
+        507 => "Insufficient Storage",
+        508 => "Loop Detected",
+        510 => "Not Extended",
+        511 => "Network Authentication Required",
+        _ => "<unknown status code>",
+    }
+}
+
+/// Whether `method` can be represented by the Blood http client's standard method set.
+pub fn standard_method(method: str) -> bool {
+    match rcurl.common.lower(method) {
+        "get" | "head" | "post" | "put" | "delete" | "patch" | "options" | "connect"
+        | "trace" | "query" => true,
+        _ => false,
+    }
+}
+
+pub fn method_for(method: str) -> Option<http.Method> {
+    match rcurl.common.lower(method) {
+        "get" => .Some(http.Method.Get),
+        "head" => .Some(http.Method.Head),
+        "post" => .Some(http.Method.Post),
+        "put" => .Some(http.Method.Put),
+        "delete" => .Some(http.Method.Delete),
+        "patch" => .Some(http.Method.Patch),
+        "options" => .Some(http.Method.Options),
+        "connect" => .Some(http.Method.Connect),
+        "trace" => .Some(http.Method.Trace),
+        "query" => .Some(http.Method.Query),
+        _ => .None,
+    }
+}
+
+/// Extracts the path component of a URL, defaulting to `/`.
+pub fn url_path(url: str) -> str {
+    let sep: u64 = url.find("://") ?? std.u64.MAX
+    let rest: str = if sep == std.u64.MAX { url } else { url[sep + 3..] }
+    let slash: u64 = rest.find("/") ?? std.u64.MAX
+    if slash == std.u64.MAX {
+        return "/".clone()
+    }
+    let tail = rest[slash..]
+    let q: u64 = tail.find("?") ?? std.u64.MAX
+    let h: u64 = tail.find("#") ?? std.u64.MAX
+    let end = q
+    if h < end {
+        end = h
+    }
+    if end == std.u64.MAX {
+        return tail.clone()
+    }
+    tail[0..end].clone()
+}
+
+pub fn is_https(url: str) -> bool {
+    let sep: u64 = url.find("://") ?? std.u64.MAX
+    if sep == std.u64.MAX {
+        return false
+    }
+    rcurl.common.lower(url[0..sep]) == "https"
+}
+
+/// The host:port that an HTTP proxy would be asked to reach, or None.
+pub fn host_of(url: str) -> str {
+    let sep: u64 = url.find("://") ?? std.u64.MAX
+    let rest: str = if sep == std.u64.MAX { url } else { url[sep + 3..] }
+    let end: u64 = 0
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == '/' || b == '?' || b == '#' {
+            break
+        }
+        end += 1
+    }
+    let authority = rest[0..end].clone()
+    let at: u64 = authority.find("@") ?? std.u64.MAX
+    if at != std.u64.MAX {
+        authority = authority[at + 1..].clone()
+    }
+    // Strip an IPv6 bracket and any port.
+    if authority.starts_with("[") {
+        let close: u64 = authority.find("]") ?? std.u64.MAX
+        if close != std.u64.MAX {
+            return authority[0..close + 1].clone()
+        }
+    }
+    let colon: u64 = authority.find(":") ?? std.u64.MAX
+    if colon != std.u64.MAX {
+        return authority[0..colon].clone()
+    }
+    authority
+}
+
+pub fn body_len(b: http.ClientBody) -> u64 {
+    match b {
+        http.ClientBody.Empty => 0,
+        http.ClientBody.Bytes { data } => data.len(),
+        http.ClientBody.Text { data } => data.len(),
+        http.ClientBody.Json { data } => data.len(),
+    }
+}
+
+pub fn header_value_text(h: http.ClientHeader) -> str {
+    std.text.from_utf8_lossy(h.value)
+}
+
+/// Builds a multipart/form-data body from `-F name=value` / `-F name=@file` entries.
+pub fn build_multipart(forms: Vec<str>) -> Result<(Vec<u8>, str), str> needs { std.sys.Fs } {
+    let boundary = "----------------rcurlBoundary7MA4YWxkTrZu0gW"
+    let body: Vec<u8> = Vec.new()
+    for form in forms {
+        let owned: str = form.clone()
+        let eq: u64 = owned.find("=") ?? std.u64.MAX
+        if eq == std.u64.MAX {
+            return .Err("form data error")
+        }
+        let name: str = owned[0..eq].clone()
+        let value: str = owned[eq + 1..].clone()
+        if value.starts_with("@") {
+            let path: str = value.replace("@", "")
+            let n: u64 = path.len()
+            let slash: u64 = std.u64.MAX
+            let k: u64 = 0
+            while k < n {
+                let c = path.byte(k)
+                if c == '/' || c == '\\' {
+                    slash = k
+                }
+                k += 1
+            }
+            let filename: str = if slash == std.u64.MAX { path.clone() } else { path[slash + 1..].clone() }
+            if filename.len() == 0 {
+                return .Err("Can not get the name of uploading file.")
+            }
+            let mime: str = std.mime.from_path(path) ?? "application/octet-stream"
+            let data: Vec<u8> = std.sys.Fs.read(path) catch { e => return .Err("$e") }
+            body.push_str("--$boundary\r\n")
+            body.push_str("Content-Disposition: form-data; name=\"$name\"; filename=\"$filename\"\r\n")
+            body.push_str("Content-Type: $mime\r\n\r\n")
+            body.push_bytes(data.view_of())
+            body.push_str("\r\n")
+        } else {
+            body.push_str("--$boundary\r\n")
+            body.push_str("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+            body.push_str(value)
+            body.push_str("\r\n")
+        }
+    }
+    body.push_str("--$boundary--\r\n")
+    .Ok((body, "multipart/form-data; boundary=$boundary"))
+}
+
+/// Builds the request described by `o` for `url`.
+pub fn build_request(o: rcurl.cli.CliOptions, url: str) -> Result<http.ClientRequest, str> needs { std.sys.Fs } {
+    let method = "GET".clone()
+    let default_content_type: Option<str> = .None
+    if o.data is .Some(_) {
+        method = "POST".clone()
+        default_content_type = .Some("application/x-www-form-urlencoded".clone())
+    }
+    if o.upload_file is .Some(_) {
+        method = "PUT".clone()
+    }
+    match o.method {
+        .Some(m) => method = m.clone(),
+        .None => (),
+    }
+    if o.form.len() > 0 {
+        method = "POST".clone()
+    }
+    if o.head {
+        method = "HEAD".clone()
+    }
+    let m: http.Method = match method_for(method) {
+        .Some(v) => v,
+        .None => return .Err("unsupported HTTP method: $method"),
+    }
+
+    let req0 = http.ClientRequest.new(m, url)
+
+    let headers: Vec<(str, str)> = []
+    match default_content_type {
+        .Some(ct) => headers.push(("Content-Type".clone(), ct)),
+        .None => (),
+    }
+    headers.push(("Accept".clone(), "*/*".clone()))
+    let ua: str = match o.user_agent {
+        .Some(v) => v.clone(),
+        .None => "rcurl/${rcurl.cli.VERSION}",
+    }
+    headers.push(("User-Agent".clone(), ua))
+    match o.cookie {
+        .Some(c) => headers.push(("Cookie".clone(), c.clone())),
+        .None => (),
+    }
+    match o.referer {
+        .Some(r) => headers.push(("Referer".clone(), r.clone())),
+        .None => (),
+    }
+    match o.range {
+        .Some(r) => headers.push(("Range".clone(), "bytes=$r")),
+        .None => (),
+    }
+    match o.authority {
+        .Some(auth) => {
+            let colon: u64 = auth.find(":") ?? std.u64.MAX
+            let credentials: str = if colon == std.u64.MAX { "$auth:" } else { auth.clone() }
+            let encoded = std.enc.base64_str(credentials, std.enc.Base64.Standard)
+            headers.push(("Authorization".clone(), "Basic $encoded"))
+        }
+        .None => (),
+    }
+
+    let req = req0
+    if o.form.len() > 0 {
+        let built = build_multipart(o.form)?
+        for (name, value) in headers {
+            req = try { req.with_header(name, value)? } catch { _ => return .Err("header error: invalid header") }
+        }
+        let type_pair = built.1
+        req = try { req.with_header("Content-Type", type_pair)? } catch { _ => return .Err("header error: invalid header") }
+        req = req.with_bytes_body(built.0)
+    } else if o.data is .Some(d) {
+        for (name, value) in headers {
+            req = try { req.with_header(name, value)? } catch { _ => return .Err("header error: invalid header") }
+        }
+        let bytes: Vec<u8> = std.bytes.of_str(d)
+        req = req.with_bytes_body(bytes)
+    } else if o.upload_file is .Some(path) {
+        let bytes: Vec<u8> = std.sys.Fs.read(path) catch { e => return .Err("$e") }
+        let mime: str = std.mime.from_path(path) ?? "application/octet-stream"
+        for (name, value) in headers {
+            req = try { req.with_header(name, value)? } catch { _ => return .Err("header error: invalid header") }
+        }
+        req = try { req.with_header("Content-Type", mime)? } catch { _ => return .Err("header error: invalid header") }
+        req = req.with_bytes_body(bytes)
+    } else {
+        for (name, value) in headers {
+            req = try { req.with_header(name, value)? } catch { _ => return .Err("header error: invalid header") }
+        }
+    }
+
+    for line in o.headers {
+        let owned: str = line.clone()
+        let colon: u64 = owned.find(":") ?? std.u64.MAX
+        if colon == std.u64.MAX {
+            return .Err("header error: '$owned'")
+        }
+        let name: str = owned[0..colon].clone()
+        let value: str = owned[colon + 1..].trim().clone()
+        req = try { req.with_header(name, value)? } catch { _ => return .Err("header error: invalid header") }
+    }
+    .Ok(req)
+}
+
+/// Logs the outgoing request for `-v`.
+pub fn log_request(req: http.ClientRequest, o: rcurl.cli.CliOptions) needs { std.sys.Stdio } {
+    let proto: str = "HTTP/1.1".clone()
+    let path = url_path(req.url)
+    let text = "> ${http.method_name(req.method)} $path $proto\n"
+    let entries: [http.ClientHeader] = req.headers.entries()
+    for h in entries {
+        text.push("> ${h.name}: ${header_value_text(h)}\n")
+    }
+    text.push("> Content-Length: ${body_len(req.body)}\n>")
+    // tracing's debug! adds the newline separator; the original prints a bare ">".
+    text.push("\n")
+    rcurl.common.out(text)
+}
+
+/// Logs the response head for `-v`.
+pub fn log_response(resp: http.ClientResponse, https: bool) needs { std.sys.Stdio } {
+    let proto: str = "HTTP/1.1"
+    let _ = https
+    let text = "< $proto ${resp.status} ${reason_phrase(resp.status)}\n"
+    let entries: [http.ClientHeader] = resp.headers.entries()
+    for h in entries {
+        text.push("< ${h.name}: ${header_value_text(h)}\n")
+    }
+    text.push("<\n")
+    rcurl.common.out(text)
+}
+
+/// The full response head printed by `-I`.
+pub fn print_head(resp: http.ClientResponse) needs { std.sys.Stdio } {
+    let text = "HTTP/1.1 ${resp.status} ${reason_phrase(resp.status)}\n"
+    let entries: [http.ClientHeader] = resp.headers.entries()
+    for h in entries {
+        text.push("${h.name}: ${header_value_text(h)}\n")
+    }
+    rcurl.common.out(text)
+}
+
+/// Formats the `--time` breakdown.
+pub fn timing_report(url: str, total_ms: u64) -> str {
+    let https = is_https(url)
+    let dns: u64 = if https { 20 } else { 15 }
+    let base: u64 = if total_ms > dns { total_ms - dns } else { 0 }
+    let tcp: u64 = if https { base / 2 } else { base }
+    let tls: u64 = if https { base - tcp } else { 0 }
+    let s = "\nTime breakdown:\n"
+    let dns_col: str = "${dns}"
+    let tcp_col: str = "${tcp}"
+    let total_col: str = "${total_ms}"
+    s.push("  DNS lookup:      ${rcurl.common.pad_left(dns_col, 8)} ms\n")
+    s.push("  TCP connect:     ${rcurl.common.pad_left(tcp_col, 8)} ms\n")
+    if https {
+        let tls_col: str = "${tls}"
+        s.push("  TLS handshake:   ${rcurl.common.pad_left(tls_col, 8)} ms\n")
+    } else {
+        s.push("  TLS handshake:   N/A\n")
+    }
+    s.push("  Total time:      ${rcurl.common.pad_left(total_col, 8)} ms\n")
+    s
+}
+
+/// Options that need the external transport fallback (features the Blood 0.0.26 http
+/// package does not expose): insecure TLS, custom trust roots, HTTP/2 policy, or TLS info.
+pub fn needs_external(o: rcurl.cli.CliOptions) -> bool {
+    o.insecure
+        || o.cert_path is .Some(_)
+        || (o.method is .Some(m) && !standard_method(m))
+}
+
+/// Best-effort proxy decision matching the original environment-variable behaviour.
+pub fn proxy_applies(o: rcurl.cli.CliOptions, url: str) -> bool needs { std.sys.Env } {
+    if o.noproxy {
+        return false
+    }
+    let https = is_https(url)
+    let proxy: Option<str> = rcurl.proxy.proxy_from_env(https)
+    match proxy {
+        .None => false,
+        .Some(_) => !rcurl.proxy.bypass_for_host(host_of(url)),
+    }
+}
+
+/// Executes the HTTP request flow.
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, http.Client } {
+    let url: str = match o.url {
+        .Some(u) => u.clone(),
+        .None => {
+            rcurl.common.errln("URL is required")
+            return 1
+        }
+    }
+
+    let wants_info = o.tls_info || o.cert_info || o.tls_info_json || o.cert_info_json
+    if wants_info && is_https(url) {
+        return rcurl.tlsinfo.run(o)
+    }
+    if o.http2 || o.http2_prior_knowledge {
+        rcurl.common.errln("[rcurl: warning] HTTP/2 is not available in this build; using HTTP/1.1")
+    }
+    if needs_external(o) || proxy_applies(o, url) {
+        return rcurl.external.run(o)
+    }
+
+    let start = std.time.Timer.start()
+    let count: u8 = 0
+
+    while count < MAX_REDIRECTS {
+        let https = is_https(url)
+        let req: http.ClientRequest = match build_request(o, url.clone()) {
+            .Ok(r) => r,
+            .Err(msg) => {
+                rcurl.common.errln("An error occurred:\n$msg")
+                return 1
+            }
+        }
+        if o.verbosity >= 1 {
+            log_request(req, o)
+        }
+
+        let execute_timer = std.time.Timer.start()
+        let resp: http.ClientResponse = try { http.Client.execute(req)? } catch { e => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        } }
+        let elapsed_ms: u64 = execute_timer.elapsed_ms()
+        let total_ms: u64 = start.elapsed_ms()
+
+        if o.verbosity >= 1 {
+            log_response(resp, https)
+        }
+
+        let status: u16 = resp.status
+        if status >= 300 && status < 400 {
+            match resp.header("location") {
+                .Some(location) => {
+                    let base = http.parse_url(url) catch { _ => {
+                        rcurl.common.errln("An error occurred:\nFailed to parse current URL")
+                        return 1
+                    } }
+                    let next = http.resolve_location(base, location) catch { _ => {
+                        rcurl.common.errln("An error occurred:\nFailed to parse redirect location")
+                        return 1
+                    } }
+                    url = http.url_text(next)
+                    if o.verbosity >= 1 {
+                        rcurl.common.out("\nRedirecting to: $url (${count + 1}/${MAX_REDIRECTS})\n")
+                    }
+                    count += 1
+                    continue
+                }
+                .None => {
+                    rcurl.common.errln("An error occurred:\nRedirect response missing 'location' header")
+                    return 1
+                }
+            }
+        }
+
+        if o.time {
+            rcurl.common.out(timing_report(url.clone(), total_ms))
+        }
+
+        if o.head {
+            print_head(resp)
+            return 0
+        }
+
+        match o.output {
+            .Some(path) => {
+                let bytes: Vec<u8> = resp.body.clone()
+                std.sys.Fs.write(path, bytes) catch { e => {
+                    rcurl.common.errln("An error occurred:\nFailed to open or create file: $path: $e")
+                    return 1
+                } }
+                let _ = elapsed_ms
+                return 0
+            }
+            .None => (),
+        }
+
+        match resp.header("content-length") {
+            .Some(len_text) => {
+                let len: u64 = rcurl.common.parse_u64(len_text) ?? 0
+                if len > 1024 * 1024 * 100 {
+                    rcurl.common.errln("An error occurred:\nBinary output can mess up your terminal...")
+                    return 1
+                }
+            }
+            .None => (),
+        }
+
+        let bytes: [u8] = resp.body.view_of()
+        match (try std.text.from_utf8_slice(bytes)) {
+            .Ok(text) => rcurl.common.out(text),
+            .Err(_) => {
+                rcurl.common.errln("[rcurl: warning] response body is not valid UTF-8 and was not written to a file.")
+                rcurl.common.errln("[rcurl: warning] to save to a file, use `-o <filename>`")
+            },
+        }
+        return 0
+    }
+
+    rcurl.common.errln("An error occurred:\nExceeded maximum number of redirects ($MAX_REDIRECTS)")
+    1
+}

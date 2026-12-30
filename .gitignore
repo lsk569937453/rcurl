@@ -19,3 +19,6 @@ rcurl-git-statistics.html
 .claude
 *.html
 .zcode
+
+# Blood rewrite build outputs
+blood/dist/

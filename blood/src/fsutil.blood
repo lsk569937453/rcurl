@@ -1,0 +1,138 @@
+namespace rcurl.fsutil
+
+/// Total size in bytes of all regular files below `path` (symlinks are not followed).
+pub fn dir_size(path: str) -> u64 needs { std.sys.Fs } {
+    let total: u64 = 0
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(path) catch { _ => return total }
+    for e in entries {
+        let child = std.path.join(path, e.name.clone())
+        if e.kind is .File {
+            match (try std.sys.Fs.stat(child)) {
+                .Ok(st) => total += st.len,
+                .Err(_) => (),
+            }
+        } else if e.kind is .Dir {
+            total += dir_size(child)
+        }
+    }
+    total
+}
+
+/// The final path component, without trailing separators.
+pub fn base_name(path: str) -> str {
+    let end = path.len()
+    let k = end
+    while k > 0 {
+        let b = path.byte(k - 1)
+        if b == '/' || b == '\\' {
+            k -= 1
+        } else {
+            break
+        }
+    }
+    let start = k
+    while start > 0 {
+        let b = path.byte(start - 1)
+        if b == '/' || b == '\\' {
+            break
+        }
+        start -= 1
+    }
+    path[start..k].clone()
+}
+
+/// The lowercase extension of a path's final component, or the empty string.
+pub fn extension_of(path: str) -> str {
+    let name = base_name(path)
+    let dot: u64 = std.text.rfind(name, ".") ?? std.u64.MAX
+    if dot == std.u64.MAX || dot == 0 {
+        return "".clone()
+    }
+    rcurl.common.lower(name[dot + 1..].clone())
+}
+
+/// Splits a path into non-empty segments on `/` and `\`.
+pub fn path_segments(path: str) -> Vec<str> {
+    let segs: Vec<str> = []
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' {
+            if buf.len() > 0 {
+                let s: str = buf.to_str() ?? ""
+                segs.push(s)
+                buf.clear()
+            }
+        } else {
+            buf.push_byte(b)
+        }
+        i += 1
+    }
+    if buf.len() > 0 {
+        let s: str = buf.to_str() ?? ""
+        segs.push(s)
+    }
+    segs
+}
+
+/// Shows `path` relative to `root` when possible.
+pub fn relative_to(root: str, path: str) -> str {
+    if path == root {
+        return path.clone()
+    }
+    if path.len() > root.len() && path.starts_with(root) {
+        let rest: str = path[root.len()..].clone()
+        while rest.len() > 0 {
+            let b = rest.byte(0)
+            if b == '/' || b == '\\' {
+                rest = rest[1..].clone()
+            } else {
+                break
+            }
+        }
+        if rest.len() > 0 {
+            return rest
+        }
+    }
+    path.clone()
+}
+
+/// Directory names that `rcurl clean` removes outright.
+pub fn is_clean_name(name: str) -> bool {
+    match name {
+        "target" | "node_modules" | ".next" | ".nuxt" | ".turbo" | ".parcel-cache"
+        | ".sass-cache" | "dist" | "build" | "out" | "obj" | ".gradle" | "Pods" | "venv"
+        | ".venv" | "__pycache__" | ".mypy_cache" | ".pytest_cache" | ".ruff_cache" => true,
+        _ => name.starts_with("target-") || name.starts_with("cmake-build-"),
+    }
+}
+
+/// Directory names `rcurl count` always skips.
+pub fn is_count_skip_dir(name: str) -> bool {
+    match name {
+        "target" | "node_modules" | ".git" | ".hg" | ".svn" | ".idea" | ".vscode"
+        | ".venv" | "venv" | "__pycache__" => true,
+        _ => name.starts_with("target-"),
+    }
+}
+
+/// Directory names `rcurl pull` never crawls.
+pub fn is_pull_skip_dir(name: str) -> bool {
+    match name {
+        ".git" | ".hg" | ".svn" | "node_modules" | "target" | "dist" | "build" | "out"
+        | ".venv" | "venv" | "__pycache__" | ".gradle" | ".next" => true,
+        _ => false,
+    }
+}
+
+/// True when any path segment below the scan root marks a directory that `count` skips.
+pub fn has_count_skip_segment(path: str) -> bool {
+    let segs = path_segments(path)
+    for seg in segs {
+        if is_count_skip_dir(seg) {
+            return true
+        }
+    }
+    false
+}

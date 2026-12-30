@@ -1,0 +1,294 @@
+namespace rcurl.tests
+
+test "parse a plain URL request with options" {
+    let o = rcurl.cli.parse(["http://example.com/path", "-X", "POST", "-d", "a=1", "-H", "X-Test: yes", "-v"])?
+    assert o.url is .Some("http://example.com/path")
+    assert o.method is .Some("POST")
+    assert o.data is .Some("a=1")
+    assert o.headers.len() == 1
+    assert o.verbosity == 1
+}
+
+test "double verbose and combined short flags" {
+    let o = rcurl.cli.parse(["-vv", "-k", "https://example.com"])?
+    assert o.verbosity == 2
+    assert o.insecure
+    assert o.url is .Some("https://example.com")
+}
+
+test "quick commands parse shorthands and defaults" {
+    let disk = rcurl.cli.parse(["d", "D:/tmp"])?
+    match disk.quick {
+        .Some(rcurl.cli.QuickCommand.Disk { target }) => assert target == "D:/tmp",
+        _ => assert false,
+    }
+    let count = rcurl.cli.parse(["c"])?
+    match count.quick {
+        .Some(rcurl.cli.QuickCommand.Count { target }) => assert target == ".",
+        _ => assert false,
+    }
+    let pull = rcurl.cli.parse(["pull", "owner", "."])?
+    match pull.quick {
+        .Some(rcurl.cli.QuickCommand.Pull { keyword, target, dry_run, jobs }) => {
+            assert keyword == "owner"
+            assert target == "."
+            assert !dry_run
+            assert jobs == 4
+        }
+        _ => assert false,
+    }
+}
+
+test "lt options parse durations and reject conflicts" {
+    let ok = rcurl.cli.parse(["lt", "http://example.com", "-c", "4", "-d", "2s", "-H", "X-A: b"])?
+    match ok.quick {
+        .Some(rcurl.cli.QuickCommand.Lt { concurrency, duration_ms, headers, timeout_ms, .. }) => {
+            assert concurrency == 4
+            assert duration_ms is .Some(2000)
+            assert headers.len() == 1
+            assert timeout_ms == 500
+        }
+        _ => assert false,
+    }
+    let conflict = match (try rcurl.cli.parse(["lt", "http://example.com", "-d", "1s", "-r", "5"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert conflict
+    let bad_url = match (try rcurl.cli.parse(["lt", "ftp://example.com"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert bad_url
+}
+
+test "port and clean options parse" {
+    let port = rcurl.cli.parse(["port", "3000", "--kill"])?
+    match port.quick {
+        .Some(rcurl.cli.QuickCommand.Port { port, kill }) => {
+            assert port is .Some(3000)
+            assert kill
+        }
+        _ => assert false,
+    }
+    let clean = rcurl.cli.parse(["cl", ".", "-y"])?
+    match clean.quick {
+        .Some(rcurl.cli.QuickCommand.Clean { target, yes }) => {
+            assert target == "."
+            assert yes
+        }
+        _ => assert false,
+    }
+}
+
+test "history command reconstruction mirrors rcurl" {
+    let o = rcurl.cli.parse(["http://example.com", "-X", "POST", "-d", "a=1", "-H", "X: y", "-k", "--time"])?
+    assert rcurl.history.command_from_cli(o) == "rcurl -X POST -d 'a=1' -H 'X: y' -k --time http://example.com"
+    let lt = rcurl.cli.parse(["lt", "http://example.com", "-c", "10", "-r", "20", "--timeout", "2s"])?
+    assert rcurl.history.command_from_cli(lt) == "rcurl lt http://example.com -c 10 -r 20 --timeout 2s"
+    let pull = rcurl.cli.parse(["pull", "kw", ".", "--dry-run"])?
+    assert rcurl.history.command_from_cli(pull) == "rcurl pull kw . --dry-run"
+    let pull8 = rcurl.cli.parse(["pull", "kw", ".", "-j", "8"])?
+    assert rcurl.history.command_from_cli(pull8) == "rcurl pull kw . -j 8"
+}
+
+test "history display truncates around the middle" {
+    assert rcurl.history.display_command("rcurl https://example.com", 100) == "rcurl https://example.com"
+    let long: str = "rcurl https://example.com/${rcurl.common.repeat("a", 200)}"
+    let shown = rcurl.history.display_command(long, 60)
+    assert shown.len() <= 60
+    assert shown.contains("...")
+    assert shown.starts_with("rcurl https")
+    let tiny = rcurl.history.display_command("rcurl https://example.com", 3)
+    assert tiny == "..."
+}
+
+test "formatting helpers" {
+    assert rcurl.common.format_bytes(512) == "512 B"
+    assert rcurl.common.format_bytes(1536) == "1.50 KB"
+    assert rcurl.common.format_bytes(1048576) == "1.00 MB"
+    assert rcurl.common.format_lt_duration(500) == "500ms"
+    assert rcurl.common.format_lt_duration(30000) == "30s"
+    assert rcurl.common.format_lt_duration(60000) == "1m"
+    assert rcurl.common.format_lt_duration(90000) == "90s"
+    assert rcurl.common.format_lt_duration(86400000) == "1d"
+    assert rcurl.common.format_duration_ms(950) == "950ms"
+    assert rcurl.common.format_duration_ms(1500) == "1.50s"
+    assert rcurl.common.format_duration_ms(65000) == "1m 5.00s"
+    assert rcurl.common.pad_left("7", 3) == "  7"
+    assert rcurl.common.pad_right("ab", 4) == "ab  "
+}
+
+test "duration parser accepts the documented units" {
+    assert rcurl.common.parse_duration_ms("30s") is .Ok(30000)
+    assert rcurl.common.parse_duration_ms("500ms") is .Ok(500)
+    assert rcurl.common.parse_duration_ms("10m") is .Ok(600000)
+    assert rcurl.common.parse_duration_ms("1d") is .Ok(86400000)
+    assert rcurl.common.parse_duration_ms("10") is .Err(_)
+    assert rcurl.common.parse_duration_ms("1h") is .Err(_)
+}
+
+test "display width and truncation handle multibyte text" {
+    assert rcurl.common.display_width("ab") == 2
+    assert rcurl.common.display_width("中文") == 4
+    let t = rcurl.common.truncate_for_display("abcdefghij", 6)
+    assert t == "abc..."
+    let cjk = rcurl.common.truncate_for_display("中文中文中文", 8)
+    assert rcurl.common.display_width(cjk) <= 8
+    assert cjk.ends_with("...")
+}
+
+test "path helpers" {
+    assert rcurl.fsutil.base_name("a/b/c.txt") == "c.txt"
+    assert rcurl.fsutil.base_name("a/b/") == "b"
+    assert rcurl.fsutil.extension_of("a/b/C.RS") == "rs"
+    assert rcurl.fsutil.extension_of(".gitignore") == ""
+    assert rcurl.fsutil.relative_to("root", "root/sub/dir") == "sub/dir"
+    assert rcurl.fsutil.relative_to("root", "other") == "other"
+    assert rcurl.fsutil.path_segments("a/b\\c").len() == 3
+    assert rcurl.fsutil.is_clean_name("node_modules")
+    assert rcurl.fsutil.is_clean_name("target-debug")
+    assert !rcurl.fsutil.is_clean_name("src")
+    assert rcurl.fsutil.is_count_skip_dir("target")
+    assert rcurl.fsutil.is_pull_skip_dir(".venv")
+}
+
+test "json and html escaping" {
+    let j = rcurl.common.json_escape("a\"b\\c\nd\te")
+    assert j == "a\\\"b\\\\c\\nd\\te"
+    let h = rcurl.common.html_escape("a<b>&\"c")
+    assert h == "a&lt;b&gt;&amp;&quot;c"
+    assert rcurl.common.json_escape("plain") == "plain"
+}
+
+test "http helper functions" {
+    assert rcurl.httpcmd.reason_phrase(200) == "OK"
+    assert rcurl.httpcmd.reason_phrase(404) == "Not Found"
+    assert rcurl.httpcmd.reason_phrase(599) == "<unknown status code>"
+    assert rcurl.httpcmd.url_path("http://example.com/a/b?x=1") == "/a/b"
+    assert rcurl.httpcmd.url_path("http://example.com") == "/"
+    assert rcurl.httpcmd.host_of("https://user@example.com:8443/x") == "example.com"
+    assert rcurl.httpcmd.is_https("https://example.com")
+    assert !rcurl.httpcmd.is_https("http://example.com")
+    assert rcurl.httpcmd.standard_method("PROPFIND") == false
+    assert rcurl.httpcmd.standard_method("get") == true
+}
+
+test "whois server selection" {
+    assert rcurl.whoiscmd.server_for("example.com") == "whois.verisign-grs.com"
+    assert rcurl.whoiscmd.server_for("EXAMPLE.NET") == "whois.verisign-grs.com"
+    assert rcurl.whoiscmd.server_for("example.org") == "whois.pir.org"
+    assert rcurl.whoiscmd.server_for("example.xyz") == "whois.nic.xyz"
+    assert rcurl.whoiscmd.server_for("8.8.8.8") == "whois.arin.net"
+    assert rcurl.whoiscmd.server_for("example.unknownzz") == "whois.iana.org"
+}
+
+test "proxy normalisation" {
+    assert rcurl.proxy.normalize_proxy("http://127.0.0.1:7890") is .Some("127.0.0.1:7890")
+    assert rcurl.proxy.normalize_proxy("http://proxy.example.com") is .Some("proxy.example.com:80")
+    assert rcurl.proxy.normalize_proxy("https://proxy.example.com") is .Some("proxy.example.com:443")
+    assert rcurl.proxy.normalize_proxy("socks5://127.0.0.1:1080") is .None
+    assert rcurl.proxy.normalize_proxy("host:3128") is .Some("host:3128")
+}
+
+test "ftp url parsing" {
+    match rcurl.ftpcmd.parse_url("ftp://user:pass@example.com:2121/pub/file.txt") {
+        .Ok(u) => {
+            assert u.scheme == "ftp"
+            assert u.host == "example.com"
+            assert u.port == 2121
+            assert u.user == "user"
+            assert u.pass is .Some("pass")
+            assert u.path == "/pub/file.txt"
+        }
+        .Err(_) => assert false,
+    }
+    match rcurl.ftpcmd.parse_url("ftp://example.com") {
+        .Ok(plain) => {
+            assert plain.port == 21
+            assert plain.path == "/"
+            assert plain.pass is .None
+        }
+        .Err(_) => assert false,
+    }
+}
+
+test "lt quantile uses nearest rank" {
+    let vals: Vec<u64> = []
+    for v in [10u64, 20, 30, 40, 50] {
+        vals.push(v)
+    }
+    assert rcurl.ltcmd.quantile(vals, 50) == 30
+    assert rcurl.ltcmd.quantile(vals, 90) == 50
+    assert rcurl.ltcmd.quantile(vals, 99) == 50
+    assert rcurl.ltcmd.quantile([1u64], 50) == 1
+}
+
+test "pull classification and arguments" {
+    assert rcurl.pullcmd.classify("fatal: could not read Username for 'https://x': terminal prompts disabled") is .Authentication
+    assert rcurl.pullcmd.classify("error: Your local changes to the following files would be overwritten by merge:") is .LocalChanges
+    assert rcurl.pullcmd.classify("CONFLICT (content): Merge conflict in src/main.rs") is .Conflict
+    assert rcurl.pullcmd.classify("fatal: Need to specify how to reconcile divergent branches.") is .Diverged
+    assert rcurl.pullcmd.classify("fatal: couldn't find remote ref main") is .RemoteMissing
+    assert rcurl.pullcmd.classify("fatal: unable to access 'x': Could not resolve host: github.com") is .Network
+    assert rcurl.pullcmd.classify("fatal: something else") is .Other
+    assert rcurl.pullcmd.pull_args(true, "origin", .Some("main")) is .Some(_)
+    match rcurl.pullcmd.pull_args(false, "upstream", .Some("dev")) {
+        .Some(args) => {
+            assert args.len() == 2
+            assert args[0] == "upstream"
+            assert args[1] == "dev"
+        }
+        .None => assert false,
+    }
+    assert rcurl.pullcmd.pull_args(false, "origin", .None) is .None
+    assert rcurl.pullcmd.effective_workers(8, 3) == 3
+    assert rcurl.pullcmd.effective_workers(4, 10) == 4
+    assert rcurl.pullcmd.effective_workers(1, 10) == 1
+    assert rcurl.pullcmd.effective_workers(4, 0) == 1
+    assert rcurl.pullcmd.exit_text(.Code { code: 1 }) == "exit code 1"
+    assert rcurl.pullcmd.manual_command("a b", ["upstream".clone(), "dev".clone()]) == "git -C \"a b\" pull --no-edit upstream dev"
+    assert rcurl.pullcmd.captured_output_text("Already up to date.", "warning") == "Already up to date.\nwarning"
+    assert rcurl.pullcmd.captured_output_text("line\n", "error") == "line\nerror"
+    assert rcurl.pullcmd.captured_output_text("", "only stderr") == "only stderr"
+}
+
+test "interactive history filtering is case-insensitive AND" {
+    let entries: Vec<str> = ["rcurl http://example.com", "rcurl -k https://EXAMPLE.com/a", "rcurl ping example.org"]
+    let f = rcurl.interactive.filtered_indices(entries, "EXAMPLE .com")
+    assert f.len() == 2
+    assert f[0] == 0
+    assert f[1] == 1
+    let none = rcurl.interactive.filtered_indices(entries, "nomatch")
+    assert none.len() == 0
+    let all = rcurl.interactive.filtered_indices(entries, "")
+    assert all.len() == 3
+}
+
+test "git statistics helpers" {
+    assert rcurl.gitstats.contains_str_list(["a".clone(), "b".clone()], "b")
+    assert !rcurl.gitstats.contains_str_list(["a".clone(), "b".clone()], "c")
+}
+
+test "cli missing arguments and unknown flags fail" {
+    let missing = match (try rcurl.cli.parse(["ping"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert missing
+    let unknown = match (try rcurl.cli.parse(["--definitely-not-a-flag"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert unknown
+    let extra = match (try rcurl.cli.parse(["http://a", "http://b"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert extra
+    let jobs0 = match (try rcurl.cli.parse(["pull", "kw", ".", "-j", "0"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert jobs0
+}

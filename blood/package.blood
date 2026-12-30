@@ -1,0 +1,15 @@
+Package {
+    name: "rcurl"
+    version: "0.0.36"
+    entry: "rcurl.main"
+    src: "src"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "git", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "tui", caps: [.Env], allow_ffi: true }
+        Dep { name: "terminal", caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "walk", caps: [.Env, .Fs], allow_ffi: true }
+    ]
+}

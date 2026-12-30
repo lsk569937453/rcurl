@@ -1,0 +1,73 @@
+namespace rcurl.net
+
+/// Resolves one address for `host`, returning the literal text when it is already an IP.
+pub fn resolve_first(host: str) -> Result<str, str> needs { std.sys.Dns } {
+    let literal: Option<std.sys.SocketAddr> = match (try std.sys.SocketAddr.parse_ip(host, 0)) {
+        .Ok(a) => .Some(a),
+        .Err(_) => .None,
+    }
+    match literal {
+        .Some(_) => .Ok(host.clone()),
+        .None => {
+            let hosts: Vec<str> = std.sys.Dns.resolve(host) catch { e => return .Err("cannot resolve host $host: $e") }
+            if hosts.len() == 0 {
+                return .Err("cannot resolve host $host")
+            }
+            return .Ok(hosts[0].clone())
+        }
+    }
+}
+
+/// Resolves `host` and connects a blocking TCP stream with a timeout.
+pub fn connect_host(host: str, port: u16, timeout_ms: u64) -> Result<std.os.Fd, str> needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+    let literal: Option<std.sys.SocketAddr> = match (try std.sys.SocketAddr.parse_ip(host, port)) {
+        .Ok(a) => .Some(a),
+        .Err(_) => .None,
+    }
+    let addrs: Vec<std.sys.SocketAddr> = match literal {
+        .Some(a) => {
+            let one: Vec<std.sys.SocketAddr> = []
+            one.push(a)
+            one
+        }
+        .None => {
+            let hosts: Vec<str> = std.sys.Dns.resolve(host) catch { e => return .Err("cannot resolve host $host: $e") }
+            std.sys.SocketAddr.from_dns(hosts, port) catch { e => return .Err("bad address for $host: $e") }
+        }
+    }
+    if addrs.len() == 0 {
+        return .Err("cannot resolve host $host")
+    }
+    let secs: i64 = (timeout_ms / 1000).to_i64()
+    let nanos: i64 = ((timeout_ms % 1000) * 1_000_000).to_i64()
+    let ts = std.os.Timespec { sec: secs, nsec: nanos }
+    let fd = std.sys.Net.connect(addrs[0], .Some(ts)) catch { e => return .Err("connect to $host:$port failed: $e") }
+    .Ok(fd)
+}
+
+/// Sends all of `data` with a single send call (suitable for small request lines).
+pub fn send_all(fd: std.os.Fd, data: [u8]) -> Result<(), str> needs { std.sys.Net } {
+    std.sys.Net.send(fd, data) catch { e => return .Err("$e") }
+    .Ok(())
+}
+
+/// Reads until the peer closes or `limit` bytes have been buffered.
+pub fn read_all(fd: std.os.Fd, limit: u64) -> Result<std.bytes.Bytes, str> needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch { e => return .Err("$e") }
+        if n == 0 {
+            return .Ok(buf)
+        }
+        if buf.len() >= limit {
+            return .Ok(buf)
+        }
+    }
+}
+
+/// Sleeps for `ms` milliseconds.
+pub fn sleep_ms(ms: u64) needs { std.sys.Clock } {
+    if ms > 0 {
+        std.time.sleep(std.time.millis(ms.to_i64()))
+    }
+}

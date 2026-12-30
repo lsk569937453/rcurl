@@ -1,0 +1,81 @@
+namespace rcurl.diskcmd
+
+pub struct DiskEntry {
+    pub display_name: str,
+    pub size: str,
+    pub file_type: str,
+}
+
+/// Reports the size of top-level files and directories under `target`.
+pub fn run(target: str) -> u8 needs { std.sys.Host } {
+    let start = std.time.Timer.start()
+    let st = match (try std.sys.Fs.stat(target)) {
+        .Ok(s) => s,
+        .Err(_) => {
+            rcurl.common.errln("An error occurred:\ndisk-size: path does not exist: $target")
+            return 1
+        }
+    }
+    let entries: Vec<DiskEntry> = []
+    if st.kind is .File {
+        let name = rcurl.fsutil.base_name(target)
+        entries.push(DiskEntry {
+            display_name: rcurl.common.truncate_for_display(name, 48),
+            size: rcurl.common.format_bytes(st.len),
+            file_type: "FILE".clone(),
+        })
+    } else if st.kind is .Dir {
+        let children: Vec<std.sys.DirEntry> = std.sys.Fs.list(target) catch { e => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        } }
+        let dirs: Vec<(str, u64)> = []
+        let files: Vec<(str, u64)> = []
+        for e in children {
+            let child = std.path.join(target, e.name.clone())
+            if e.kind is .Dir {
+                dirs.push((e.name.clone(), rcurl.fsutil.dir_size(child)))
+            } else if e.kind is .File {
+                match (try std.sys.Fs.stat(child)) {
+                    .Ok(meta) => files.push((e.name.clone(), meta.len)),
+                    .Err(_) => (),
+                }
+            }
+        }
+        dirs.sort_by { a, b => b.1.cmp(a.1) }
+        files.sort_by { a, b => b.1.cmp(a.1) }
+        for d in dirs {
+            entries.push(DiskEntry {
+                display_name: rcurl.common.truncate_for_display(d.0, 48),
+                size: rcurl.common.format_bytes(d.1),
+                file_type: "DIR".clone(),
+            })
+        }
+        for f in files {
+            entries.push(DiskEntry {
+                display_name: rcurl.common.truncate_for_display(f.0, 48),
+                size: rcurl.common.format_bytes(f.1),
+                file_type: "FILE".clone(),
+            })
+        }
+    }
+
+    rcurl.common.outln("Disk usage for: $target")
+    let h1 = rcurl.common.pad_right("Name", 50)
+    let h2 = rcurl.common.pad_left("Size", 12)
+    let h3 = rcurl.common.pad_left("Type", 12)
+    rcurl.common.outln("$h1 $h2 $h3")
+    rcurl.common.outln(rcurl.common.repeat("-", 76))
+    for e in entries {
+        let dw = rcurl.common.display_width(e.display_name)
+        let padding: u64 = if dw < 50 { 50 - dw } else { 0 }
+        let name_col = "${e.display_name}${rcurl.common.repeat(" ", padding)}"
+        let size_col = rcurl.common.pad_left(e.size, 12)
+        let type_col = rcurl.common.pad_left(e.file_type, 12)
+        rcurl.common.outln("$name_col $size_col $type_col")
+    }
+    rcurl.common.outln("")
+    let elapsed = start.elapsed_ms()
+    rcurl.common.outln("Time elapsed: ${rcurl.common.format_duration_ms(elapsed)}")
+    0
+}

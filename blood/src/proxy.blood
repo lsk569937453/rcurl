@@ -1,0 +1,102 @@
+namespace rcurl.proxy
+
+priv fn env_pair(a: str, b: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(a) {
+        .Some(v) => if v.len() > 0 { return .Some(v) },
+        .None => (),
+    }
+    match std.sys.Env.var(b) {
+        .Some(v) => if v.len() > 0 { .Some(v) } else { .None },
+        .None => .None,
+    }
+}
+
+/// Reads the proxy setting for a scheme from the standard environment variables.
+pub fn proxy_from_env(https: bool) -> Option<str> needs { std.sys.Env } {
+    let primary: Option<str> = if https {
+        env_pair("HTTPS_PROXY", "https_proxy")
+    } else {
+        env_pair("HTTP_PROXY", "http_proxy")
+    }
+    let raw: Option<str> = match primary {
+        .Some(v) => .Some(v),
+        .None => env_pair("ALL_PROXY", "all_proxy"),
+    }
+    match raw {
+        .None => .None,
+        .Some(env) => normalize_proxy(env),
+    }
+}
+
+/// Parses a proxy URL down to `host:port`; only http and https proxies are supported.
+pub fn normalize_proxy(env: str) -> Option<str> {
+    let sep: u64 = env.find("://") ?? std.u64.MAX
+    if sep == std.u64.MAX {
+        return .Some(env.clone())
+    }
+    let is_http = std.text.eq_ignore_ascii_case(env[0..sep], "http")
+    let is_https = std.text.eq_ignore_ascii_case(env[0..sep], "https")
+    if !is_http && !is_https {
+        return .None
+    }
+    let rest = env[sep + 3..]
+    let end: u64 = 0
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == '/' || b == '?' || b == '#' {
+            break
+        }
+        end += 1
+    }
+    let authority = rest[0..end]
+    if authority.len() == 0 {
+        return .Some(env.clone())
+    }
+    let has_port = false
+    if authority.starts_with("[") {
+        let close: u64 = authority.find("]") ?? std.u64.MAX
+        if close != std.u64.MAX && close + 1 < authority.len() && authority.byte(close + 1) == ':' {
+            has_port = true
+        }
+    } else {
+        has_port = (authority.find(":") ?? std.u64.MAX) != std.u64.MAX
+    }
+    if has_port {
+        .Some(authority.clone())
+    } else if is_https {
+        .Some("$authority:443")
+    } else {
+        .Some("$authority:80")
+    }
+}
+
+/// Whether `host` matches a NO_PROXY / no_proxy entry.
+pub fn bypass_for_host(host: str) -> bool needs { std.sys.Env } {
+    if host.len() == 0 {
+        return false
+    }
+    let raw: Option<str> = match std.sys.Env.var("NO_PROXY") {
+        .Some(v) => .Some(v),
+        .None => std.sys.Env.var("no_proxy"),
+    }
+    match raw {
+        .None => false,
+        .Some(value) => {
+            for part in value.split(",") {
+                let pattern = part.trim()
+                if pattern.len() == 0 {
+                    continue
+                }
+                if pattern.starts_with(".") {
+                    let bare = pattern[1..]
+                    if host.ends_with(pattern) || host == bare {
+                        return true
+                    }
+                } else if host == pattern {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}

@@ -1,0 +1,320 @@
+namespace rcurl.interactive
+
+/// Message type carried by the TUI runtime (no widget messages are produced).
+@derive(Copy)
+pub enum UiMsg {
+    Noop
+}
+
+pub struct HistoryUi {
+    pub entries: Vec<str>,
+    pub query: str,
+    pub selected: u64,
+    pub search: bool,
+    pub confirmed: bool,
+    pub chosen: str,
+}
+
+/// Returns the indices of entries containing every whitespace-separated query term.
+pub fn filtered_indices(entries: Vec<str>, query: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let terms: Vec<str> = []
+    for raw in std.text.split_whitespace(query) {
+        let t: str = rcurl.common.lower(raw.clone())
+        if t.len() > 0 {
+            terms.push(t)
+        }
+    }
+    if terms.len() == 0 {
+        for i in 0..entries.len() {
+            out.push(i)
+        }
+        return out
+    }
+    for i in 0..entries.len() {
+        let lower = rcurl.common.lower(entries[i].clone())
+        let all = true
+        for term in terms {
+            if !lower.contains(term) {
+                all = false
+                break
+            }
+        }
+        if all {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// A stateful history picker used by `tui`; returns one of `tui.Action`.
+pub fn on_event(mut s: HistoryUi, ev: terminal.Event) -> tui.Action {
+    match ev {
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind != terminal.KEY_PRESS {
+                return .None
+            }
+            let ctrl = (mods & terminal.MOD_CTRL) != 0
+            let alt = (mods & terminal.MOD_ALT) != 0
+            if ctrl && (code == 'c' || code == 'C') {
+                return .Quit
+            }
+            if !s.search {
+                if ctrl || alt {
+                    return .None
+                }
+                if code == 'q' || code == terminal.KEY_ESCAPE {
+                    return .Quit
+                }
+                if code == 'j' || code == terminal.KEY_DOWN {
+                    return move_selection(mut s, 1)
+                }
+                if code == 'k' || code == terminal.KEY_UP {
+                    return move_selection(mut s, -1)
+                }
+                if code == terminal.KEY_HOME {
+                    s.selected = 0
+                    return .Redraw
+                }
+                if code == terminal.KEY_END {
+                    let filtered = filtered_indices(s.entries, s.query.clone())
+                    if filtered.len() > 0 {
+                        s.selected = filtered.len() - 1
+                    }
+                    return .Redraw
+                }
+                if code == terminal.KEY_ENTER {
+                    return confirm_selection(mut s)
+                }
+                if code == '/' {
+                    s.search = true
+                    return .Redraw
+                }
+                return .None
+            }
+            if ctrl {
+                if code == 'u' || code == 'U' {
+                    s.query = "".clone()
+                    s.selected = 0
+                    return .Redraw
+                }
+                return .None
+            }
+            if alt {
+                return .None
+            }
+            if code == terminal.KEY_ESCAPE {
+                s.query = "".clone()
+                s.search = false
+                s.selected = 0
+                return .Redraw
+            }
+            if code == terminal.KEY_ENTER {
+                return confirm_selection(mut s)
+            }
+            if code == terminal.KEY_BACKSPACE {
+                if s.query.len() > 0 {
+                    let cut = s.query.len() - 1
+                    while cut > 0 && !s.query.is_char_boundary(cut) {
+                        cut -= 1
+                    }
+                    s.query = s.query[0..cut].clone()
+                    s.selected = 0
+                    return .Redraw
+                }
+                return .None
+            }
+            if code == terminal.KEY_UP {
+                return move_selection(mut s, -1)
+            }
+            if code == terminal.KEY_DOWN {
+                return move_selection(mut s, 1)
+            }
+            if code == terminal.KEY_HOME {
+                s.selected = 0
+                return .Redraw
+            }
+            if code == terminal.KEY_END {
+                let filtered = filtered_indices(s.entries, s.query.clone())
+                if filtered.len() > 0 {
+                    s.selected = filtered.len() - 1
+                }
+                return .Redraw
+            }
+            if code >= 32 && code != 127 {
+                let ch: std.text.Char = std.text.Char(code)
+                std.text.push_char(mut s.query, ch)
+                s.selected = 0
+                return .Redraw
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+priv fn move_selection(mut s: HistoryUi, delta: i64) -> tui.Action {
+    let filtered = filtered_indices(s.entries, s.query.clone())
+    if filtered.len() == 0 {
+        return .Redraw
+    }
+    let last = filtered.len() - 1
+    if delta > 0 {
+        if s.selected < last {
+            s.selected += 1
+        }
+    } else if delta < 0 {
+        if s.selected > 0 {
+            s.selected -= 1
+        }
+    }
+    s.selected = if s.selected > last { last } else { s.selected }
+    .Redraw
+}
+
+priv fn confirm_selection(mut s: HistoryUi) -> tui.Action {
+    let filtered = filtered_indices(s.entries, s.query.clone())
+    if filtered.len() == 0 {
+        return .None
+    }
+    let sel = if s.selected >= filtered.len() { filtered.len() - 1 } else { s.selected }
+    s.chosen = s.entries[filtered[sel]].clone()
+    s.confirmed = true
+    .Quit
+}
+
+/// Draws the full history picker UI for the current state.
+pub fn draw(state: HistoryUi, mut v: tui.View<UiMsg>) {
+    v.col(tui.Box { padding: .all(1) }) { mut v =>
+        v.text("Command History", .{ bold: true, align: .Center })
+        if state.search {
+            v.text("Search: ${state.query}▌", .{})
+        } else if state.query.len() == 0 {
+            v.text("Press / to search", .{ dim: true })
+        } else {
+            v.text("Search: ${state.query}", .{})
+        }
+        let filtered = filtered_indices(state.entries, state.query.clone())
+        if state.entries.len() == 0 {
+            v.text("No request history found. Run a command first to create history.", .{ dim: true })
+        } else if filtered.len() == 0 {
+            v.text("No matching requests. Backspace to edit, Esc to clear the search.", .{ dim: true })
+        } else {
+            let count = filtered.len()
+            let sel = if state.selected >= count { count - 1 } else { state.selected }
+            let window: u64 = 14
+            let half = window / 2
+            let start = if sel > half { sel - half } else { 0 }
+            let end = start + window
+            if end > count {
+                end = count
+            }
+            for pos in start..end {
+                let cmd: str = state.entries[filtered[pos]].clone()
+                let shown = rcurl.history.display_command(cmd, 100)
+                let marker: str = if pos == sel { "> ".clone() } else { "  ".clone() }
+                v.text("${marker}${shown}", .{ bold: pos == sel, reverse: pos == sel })
+            }
+        }
+        let status: str = if state.entries.len() == 0 {
+            "Press q/Esc to quit".clone()
+        } else if filtered.len() == 0 {
+            "0 matches · total ${state.entries.len()}".clone()
+        } else {
+            let sel = if state.selected >= filtered.len() { filtered.len() - 1 } else { state.selected }
+            "[${sel + 1}/${filtered.len()}] · total ${state.entries.len()}".clone()
+        }
+        v.text(status, .{ dim: true, align: .Center })
+        let hint: str = if state.search {
+            "type to filter · Backspace edit · Esc cancel".clone()
+        } else {
+            "↑/↓ move · / search · Enter run · q quit".clone()
+        }
+        v.text(hint, .{ dim: true, align: .Center })
+    }
+}
+
+/// Non-interactive fallback: print the history with numbers and read a selection.
+priv fn line_mode(entries: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    for i in 0..entries.len() {
+        rcurl.common.outln(" ${i + 1}. ${entries[i]}")
+    }
+    rcurl.common.out("Select a command (1-${entries.len()}, q to quit): ")
+    let reader = rcurl.common.stdin_reader()
+    let answer: str = match reader.read_line() {
+        .Some(v) => v,
+        .None => return 0,
+    }
+    let trimmed: str = answer.trim().clone()
+    if trimmed == "q" || trimmed.len() == 0 {
+        return 0
+    }
+    match rcurl.common.parse_u64(trimmed) {
+        .Some(n) => if n >= 1 && n <= entries.len() {
+            rcurl.common.outln(entries[n - 1])
+        },
+        .None => (),
+    }
+    0
+}
+
+/// Runs the interactive history picker in the main branch, or a numbered fallback when stdin
+/// is not a terminal.
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs {
+    std.sys.Host,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+} {
+    let _ = o
+    let entries = rcurl.history.load_entries()
+    if entries.len() == 0 {
+        rcurl.common.outln("No request history found.")
+        rcurl.common.outln("Run a command first to create history.")
+        return 0
+    }
+    let commands: Vec<str> = []
+    for e in entries {
+        commands.push(e.command.clone())
+    }
+    if !std.sys.Stdio.is_tty(0) {
+        return line_mode(commands)
+    }
+
+    let state = HistoryUi {
+        entries: commands,
+        query: "".clone(),
+        selected: 0,
+        search: false,
+        confirmed: false,
+        chosen: "".clone(),
+    }
+    let config = tui.RunConfig { title: "Command History".clone() }
+    let rt = tui.Runtime.new<UiMsg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<UiMsg>(16)
+    defer std.sync.Channel.release(inbox)
+    let status: i32 = tui.run(
+        mut rt,
+        mut state,
+        config,
+        wake,
+        inbox,
+        { mut s, mut v => draw(s, mut v) },
+        { mut s, move msg => {
+            let _ = s
+            let _ = msg
+            tui.Action.None
+        } },
+        { mut s, ev, _bytes => on_event(mut s, ev) },
+    )
+    if status != 0 {
+        return 1
+    }
+    if state.confirmed && state.chosen.len() > 0 {
+        rcurl.common.outln(state.chosen)
+    }
+    0
+}

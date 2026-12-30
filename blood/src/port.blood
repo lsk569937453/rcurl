@@ -1,0 +1,350 @@
+namespace rcurl.portcmd
+
+pub struct PortInfo {
+    pub protocol: str,
+    pub local_address: str,
+    pub local_port: u16,
+    pub state: str,
+    pub pid: u32,
+}
+
+priv fn split_hostport(text: str) -> Option<(str, u16)> {
+    let colon: u64 = std.text.rfind(text, ":") ?? std.u64.MAX
+    if colon == std.u64.MAX {
+        return .None
+    }
+    let port_text = text[colon + 1..]
+    let port: u64 = match rcurl.common.parse_u64(port_text) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if port > 65535 {
+        return .None
+    }
+    let raw_addr: str = text[0..colon].clone()
+    let addr: str = if raw_addr.starts_with("[") && raw_addr.ends_with("]") && raw_addr.len() >= 2 {
+        raw_addr[1..raw_addr.len() - 1].clone()
+    } else {
+        raw_addr
+    }
+    .Some((addr, port.to_u16()))
+}
+
+priv fn list_windows() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
+    let args: Vec<str> = rcurl.common.strs(["-ano"])
+    let out: std.sys.Output = rcurl.common.run_capture("netstat", args)?
+    let ports: Vec<PortInfo> = []
+    let lines: Vec<str> = out.stdout.lines()
+    for raw in lines {
+        let line: str = raw.trim().clone()
+        if line.len() == 0 {
+            continue
+        }
+        let parts: Vec<str> = std.text.split_whitespace(line)
+        if parts.len() < 4 {
+            continue
+        }
+        let proto: str = rcurl.common.lower(parts[0])
+        if proto == "tcp" {
+            if parts.len() < 5 {
+                continue
+            }
+            let state: str = parts[3].clone()
+            if state != "LISTENING" {
+                continue
+            }
+            match split_hostport(parts[1]) {
+                .Some((addr, port)) => {
+                    if port > 0 {
+                        let pid: u64 = rcurl.common.parse_u64(parts[4]) ?? 0
+                        ports.push(PortInfo {
+                            protocol: "TCP".clone(),
+                            local_address: addr,
+                            local_port: port,
+                            state: state.clone(),
+                            pid: pid.to_u32(),
+                        })
+                    }
+                }
+                .None => (),
+            }
+        } else if proto == "udp" {
+            match split_hostport(parts[1]) {
+                .Some((addr, port)) => {
+                    if port > 0 {
+                        let pid: u64 = rcurl.common.parse_u64(parts[3]) ?? 0
+                        ports.push(PortInfo {
+                            protocol: "UDP".clone(),
+                            local_address: addr,
+                            local_port: port,
+                            state: "LISTENING".clone(),
+                            pid: pid.to_u32(),
+                        })
+                    }
+                }
+                .None => (),
+            }
+        }
+    }
+    .Ok(ports)
+}
+
+priv fn ss_pid(line: str) -> u32 {
+    let at: u64 = line.find("pid=") ?? std.u64.MAX
+    if at == std.u64.MAX {
+        return 0
+    }
+    let rest: str = line[at + 4..].clone()
+    let end: u64 = 0
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b < '0' || b > '9' {
+            break
+        }
+        end += 1
+    }
+    if end == 0 {
+        return 0
+    }
+    let digits = rest[0..end]
+    (rcurl.common.parse_u64(digits) ?? 0).to_u32()
+}
+
+priv fn list_ss() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
+    let args: Vec<str> = rcurl.common.strs(["-H", "-lntup"])
+    let out: std.sys.Output = rcurl.common.run_capture("ss", args)?
+    let ports: Vec<PortInfo> = []
+    let lines: Vec<str> = out.stdout.lines()
+    for raw in lines {
+        let line: str = raw.trim().clone()
+        if line.len() == 0 {
+            continue
+        }
+        let parts: Vec<str> = std.text.split_whitespace(line)
+        if parts.len() < 5 {
+            continue
+        }
+        let netid: str = rcurl.common.lower(parts[0])
+        let state: str = parts[1].clone()
+        if netid == "tcp" && state != "LISTEN" {
+            continue
+        }
+        if netid != "tcp" && netid != "udp" {
+            continue
+        }
+        match split_hostport(parts[4]) {
+            .Some((addr, port)) => {
+                if port > 0 {
+                    let proto: str = if netid == "tcp" { "TCP".clone() } else { "UDP".clone() }
+                    let shown_state: str = if netid == "tcp" { "LISTEN".clone() } else { "LISTENING".clone() }
+                    ports.push(PortInfo {
+                        protocol: proto,
+                        local_address: addr,
+                        local_port: port,
+                        state: shown_state,
+                        pid: ss_pid(line),
+                    })
+                }
+            }
+            .None => (),
+        }
+    }
+    .Ok(ports)
+}
+
+/// Lists listening TCP sockets and bound UDP sockets with their owning process ids.
+pub fn list_ports() -> Result<Vec<PortInfo>, str> needs { std.sys.Process } {
+    if std.os.target() is .Windows {
+        list_windows()
+    } else if std.os.target() is .Linux {
+        list_ss()
+    } else {
+        .Err("port listing is not supported on this platform")
+    }
+}
+
+pub fn find_pid(port: u16) -> Result<Option<u32>, str> needs { std.sys.Process } {
+    let ports = list_ports()?
+    for info in ports {
+        if info.local_port == port {
+            return .Ok(.Some(info.pid))
+        }
+    }
+    .Ok(.None)
+}
+
+pub fn process_command(pid: u32) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let script = "(Get-CimInstance Win32_Process -Filter 'ProcessId=$pid').CommandLine"
+        let args: Vec<str> = rcurl.common.strs(["-NoProfile", "-NonInteractive", "-Command", script])
+        match rcurl.common.run_capture("powershell", args) {
+            .Ok(out) => {
+                let text: str = out.stdout.trim().clone()
+                if text.len() > 0 {
+                    return .Some(text)
+                }
+            }
+            .Err(_) => (),
+        }
+        let args2: Vec<str> = rcurl.common.strs(["/FI", "PID eq $pid", "/FO", "CSV", "/NH"])
+        match rcurl.common.run_capture("tasklist", args2) {
+            .Ok(out) => {
+                let text: str = out.stdout.trim().clone()
+                if text.len() > 0 {
+                    // First CSV column, without its quotes.
+                    let comma: u64 = text.find(",") ?? text.len()
+                    let name: str = text[0..comma].clone()
+                    if name.starts_with("\"") && name.ends_with("\"") && name.len() >= 2 {
+                        name = name[1..name.len() - 1].clone()
+                    }
+                    return .Some(name)
+                }
+                .None
+            }
+            .Err(_) => .None,
+        }
+    } else {
+        let path = "/proc/$pid/cmdline"
+        match (try std.sys.Fs.read(path)) {
+            .Ok(bytes) => {
+                let out = std.bytes.Bytes.with_capacity(bytes.len())
+                for b in bytes {
+                    if b == 0 {
+                        out.push_byte(' ')
+                    } else {
+                        out.push_byte(b)
+                    }
+                }
+                let text: str = (out.to_str() ?? "").trim().clone()
+                if text.len() > 0 {
+                    .Some(text)
+                } else {
+                    .None
+                }
+            }
+            .Err(_) => .None,
+        }
+    }
+}
+
+pub fn kill_pid(pid: u32) -> Result<(), str> needs { std.sys.Process } {
+    if pid == 0 {
+        return .Err("Invalid PID")
+    }
+    let pid_text = "$pid"
+    if std.os.target() is .Windows {
+        let args: Vec<str> = rcurl.common.strs(["/PID", pid_text, "/F"])
+        match rcurl.common.run_capture("taskkill", args) {
+            .Ok(out) => if rcurl.common.exit_ok(out) { .Ok(()) } else { .Err("Failed to kill process: $pid") },
+            .Err(e) => .Err("Failed to run taskkill: $e"),
+        }
+    } else {
+        let args: Vec<str> = rcurl.common.strs(["-9", pid_text])
+        match rcurl.common.run_capture("kill", args) {
+            .Ok(out) => if rcurl.common.exit_ok(out) { .Ok(()) } else { .Err("Failed to kill process: $pid") },
+            .Err(e) => .Err("Failed to run kill: $e"),
+        }
+    }
+}
+
+pub fn display_all(mut info: Vec<PortInfo>) needs { std.sys.Stdio } {
+    if info.len() == 0 {
+        rcurl.common.outln("No listening ports found.")
+        return
+    }
+    rcurl.common.outln("Listening ports:")
+    rcurl.common.outln("")
+    let proto_col = rcurl.common.pad_right("Protocol", 10)
+    let addr_col = rcurl.common.pad_right("Address", 25)
+    let state_col = rcurl.common.pad_right("State", 10)
+    let pid_col = rcurl.common.pad_right("PID", 10)
+    rcurl.common.outln("$proto_col $addr_col $state_col $pid_col")
+    rcurl.common.outln(rcurl.common.repeat("-", 60))
+
+    info.sort_by { a, b => a.local_port.cmp(b.local_port) }
+    for port in info {
+        let addr: str = if port.local_address.len() > 25 {
+            let head: str = port.local_address[0..22].clone()
+            "${head}..."
+        } else {
+            port.local_address.clone()
+        }
+        let address_text = "$addr:${port.local_port}"
+        let pid_text: str = if port.pid > 0 { "${port.pid}" } else { "N/A".clone() }
+        let p = rcurl.common.pad_right(port.protocol, 10)
+        let a = rcurl.common.pad_right(address_text, 25)
+        let s = rcurl.common.pad_right(port.state, 10)
+        let id = rcurl.common.pad_right(pid_text, 10)
+        rcurl.common.outln("$p $a $s $id")
+    }
+    rcurl.common.outln("")
+    rcurl.common.outln("Total: ${info.len()} listening port(s)")
+}
+
+pub fn display_result(port: u16, pid: Option<u32>) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    match pid {
+        .Some(p) => if p > 0 {
+            rcurl.common.outln("Port $port is in use by process ID: $p")
+            match process_command(p) {
+                .Some(cmd) => rcurl.common.outln("Command: $cmd"),
+                .None => (),
+            }
+        } else {
+            rcurl.common.outln("Port $port is in use (PID information not available).")
+        },
+        .None => rcurl.common.outln("Port $port is not in use."),
+    }
+}
+
+pub fn run(o: rcurl.cli.CliOptions, port: Option<u16>, kill: bool) -> u8 needs { std.sys.Host } {
+    let _ = o
+    match port {
+        .None => {
+            match list_ports() {
+                .Ok(info) => {
+                    display_all(mut info)
+                    0
+                }
+                .Err(message) => {
+                    rcurl.common.errln("An error occurred:\n$message")
+                    1
+                }
+            }
+        }
+        .Some(p) => {
+            let pid: Option<u32> = match find_pid(p) {
+                .Ok(v) => v,
+                .Err(message) => {
+                    rcurl.common.errln("An error occurred:\n$message")
+                    return 1
+                }
+            }
+            if !kill {
+                display_result(p, pid)
+                return 0
+            }
+            match pid {
+                .Some(id) => if id > 0 {
+                    rcurl.common.outln("Killing process $id using port $p...")
+                    match kill_pid(id) {
+                        .Ok(_) => {
+                            rcurl.common.outln("Successfully killed process $id.")
+                            0
+                        }
+                        .Err(message) => {
+                            rcurl.common.errln("An error occurred:\n$message")
+                            1
+                        }
+                    }
+                } else {
+                    rcurl.common.outln("Port $p is in use but PID information is not available.")
+                    0
+                },
+                .None => {
+                    rcurl.common.outln("Port $p is not in use. No process to kill.")
+                    0
+                }
+            }
+        }
+    }
+}

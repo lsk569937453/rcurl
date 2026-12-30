@@ -1,0 +1,79 @@
+namespace rcurl.pingcmd
+
+pub const COUNT: u64 = 4
+pub const PAYLOAD: u64 = 32
+
+/// Sends four 32-byte echo requests through the system ping utility and reports rcurl-style stats.
+pub fn run(host: str) -> u8 needs { std.sys.Host } {
+    let ip: str = match rcurl.net.resolve_first(host) {
+        .Ok(v) => v,
+        .Err(message) => {
+            rcurl.common.errln("ping: cannot resolve host: $host")
+            let _ = message
+            return 1
+        }
+    }
+    rcurl.common.outln("Pinging $host [$ip] with $PAYLOAD bytes of data:")
+
+    let is_windows = std.os.target() is .Windows
+    let rtts: Vec<u64> = []
+    let received: u64 = 0
+
+    for _ in 0..COUNT {
+        let args: Vec<str> = []
+        if is_windows {
+            args.push("-n".clone())
+            args.push("1".clone())
+            args.push("-w".clone())
+            args.push("1000".clone())
+            args.push("-l".clone())
+            args.push("32".clone())
+        } else {
+            args.push("-c".clone())
+            args.push("1".clone())
+            args.push("-W".clone())
+            args.push("2".clone())
+            args.push("-s".clone())
+            args.push("32".clone())
+        }
+        args.push(host.clone())
+        let timer = std.time.Timer.start()
+        let ok = match rcurl.common.run_capture("ping", args) {
+            .Ok(out) => rcurl.common.exit_ok(out),
+            .Err(_) => false,
+        }
+        let ms = timer.elapsed_ms()
+        if ok {
+            received += 1
+            rtts.push(ms)
+            rcurl.common.outln("Reply from $ip: bytes=$PAYLOAD time=${ms}ms")
+        } else {
+            rcurl.common.outln("Request timed out.")
+        }
+        rcurl.net.sleep_ms(1000)
+    }
+
+    let lost = COUNT - received
+    let loss_pct = lost * 100 / COUNT
+    rcurl.common.out("\n")
+    rcurl.common.outln("Ping statistics for $ip:")
+    rcurl.common.outln("    Packets: Sent = $COUNT, Received = $received, Lost = $lost ($loss_pct% loss),")
+    if rtts.len() > 0 {
+        let minimum: u64 = rtts[0]
+        let maximum: u64 = rtts[0]
+        let sum: u64 = 0
+        for r in rtts {
+            if r < minimum {
+                minimum = r
+            }
+            if r > maximum {
+                maximum = r
+            }
+            sum += r
+        }
+        let avg = sum / rtts.len()
+        rcurl.common.outln("Approximate round trip times in milli-seconds:")
+        rcurl.common.outln("    Minimum = ${minimum}ms, Maximum = ${maximum}ms, Average = ${avg}ms")
+    }
+    0
+}

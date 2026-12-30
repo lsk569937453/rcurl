@@ -1,0 +1,440 @@
+namespace rcurl.ftpcmd
+
+pub struct FtpUrl {
+    pub scheme: str,
+    pub host: str,
+    pub port: u16,
+    pub path: str,
+    pub user: str,
+    pub pass: Option<str>,
+}
+
+pub struct FtpConn {
+    pub fd: std.os.Fd,
+    pub buf: std.bytes.Bytes,
+}
+
+/// Parses a `scheme://[user[:pass]@]host[:port]/path` FTP URL.
+pub fn parse_url(url: str) -> Result<FtpUrl, str> {
+    let sep: u64 = url.find("://") ?? std.u64.MAX
+    if sep == std.u64.MAX {
+        return .Err("Invalid URL format")
+    }
+    let scheme: str = rcurl.common.lower(url[0..sep].clone())
+    let rest: str = url[sep + 3..].clone()
+    let end: u64 = 0
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == '/' || b == '?' || b == '#' {
+            break
+        }
+        end += 1
+    }
+    let authority: str = rest[0..end].clone()
+    let pathraw: str = if end < rest.len() { rest[end..].clone() } else { "/".clone() }
+    // Drop any query or fragment from the path.
+    let q: u64 = pathraw.find("?") ?? std.u64.MAX
+    let h: u64 = pathraw.find("#") ?? std.u64.MAX
+    let pend = q
+    if h < pend {
+        pend = h
+    }
+    if pend != std.u64.MAX {
+        pathraw = pathraw[0..pend].clone()
+    }
+    let path: str = if pathraw.len() == 0 { "/".clone() } else { pathraw }
+
+    let hostport: str = authority.clone()
+    let user: str = "".clone()
+    let pass: Option<str> = .None
+    let at: u64 = authority.find("@") ?? std.u64.MAX
+    if at != std.u64.MAX {
+        let userinfo: str = authority[0..at].clone()
+        hostport = authority[at + 1..].clone()
+        let colon: u64 = userinfo.find(":") ?? std.u64.MAX
+        if colon != std.u64.MAX {
+            user = userinfo[0..colon].clone()
+            pass = .Some(userinfo[colon + 1..].clone())
+        } else {
+            user = userinfo.clone()
+        }
+    }
+    let host: str = hostport.clone()
+    let port: u16 = 21
+    if hostport.starts_with("[") {
+        let close: u64 = hostport.find("]") ?? std.u64.MAX
+        if close == std.u64.MAX {
+            return .Err("Invalid host")
+        }
+        host = hostport[1..close].clone()
+        if close + 1 < hostport.len() && hostport.byte(close + 1) == ':' {
+            port = (rcurl.common.parse_u64(hostport[close + 2..].clone()) ?? 21).to_u16()
+        }
+    } else {
+        let colon: u64 = hostport.find(":") ?? std.u64.MAX
+        if colon != std.u64.MAX {
+            host = hostport[0..colon].clone()
+            port = (rcurl.common.parse_u64(hostport[colon + 1..].clone()) ?? 21).to_u16()
+        }
+    }
+    if host.len() == 0 {
+        return .Err("URL must include a host")
+    }
+    .Ok(FtpUrl { scheme, host, port, path, user, pass })
+}
+
+priv fn read_line(mut conn: FtpConn) -> Result<str, str> needs { std.sys.Net } {
+    loop {
+        let view: [u8] = conn.buf.view_of()
+        let i: u64 = 0
+        while i < view.len() {
+            if view[i] == '\n' {
+                let end = i
+                if end > 0 && view[end - 1] == '\r' {
+                    end -= 1
+                }
+                let line = std.text.from_utf8_lossy(view[0..end])
+                let rest = std.bytes.Bytes.new()
+                if i + 1 < view.len() {
+                    rest.push_bytes(view[i + 1..])
+                }
+                conn.buf = rest
+                return .Ok(line)
+            }
+            i += 1
+        }
+        let n = std.sys.Net.recv_upto(conn.fd, mut conn.buf, 4096) catch { e => return .Err("$e") }
+        if n == 0 {
+            return .Err("connection closed by server")
+        }
+    }
+}
+
+priv fn read_reply(mut conn: FtpConn) -> Result<(u16, str), str> needs { std.sys.Net } {
+    let first = read_line(mut conn)?
+    if first.len() < 3 {
+        return .Err("malformed FTP reply: $first")
+    }
+    let code64: u64 = rcurl.common.parse_u64(first[0..3].clone()) ?? 0
+    let code: u16 = code64.to_u16()
+    let text: str = first.clone()
+    if first.len() > 3 && first.byte(3) == '-' {
+        let prefix: str = first[0..3].clone()
+        loop {
+            let line = read_line(mut conn)?
+            text.push("\n")
+            text.push(line.clone())
+            if line.len() >= 4 && line[0..3] == prefix && line.byte(3) == ' ' {
+                break
+            }
+            if line.len() == 3 && line == prefix {
+                break
+            }
+        }
+    }
+    .Ok((code, text))
+}
+
+priv fn send_cmd(conn: FtpConn, cmd: str) -> Result<(), str> needs { std.sys.Net } {
+    let line = cmd.clone()
+    line.push("\r\n")
+    rcurl.net.send_all(conn.fd, line)
+}
+
+priv fn expect_reply(mut conn: FtpConn, expected: u16, what: str) -> Result<str, str> needs { std.sys.Net } {
+    let (code, text) = read_reply(mut conn)?
+    if code == expected {
+        .Ok(text)
+    } else {
+        .Err("$what failed: $text")
+    }
+}
+
+priv fn open_data(mut conn: FtpConn, host: str) -> Result<std.os.Fd, str> needs { std.sys.Host } {
+    match send_cmd(conn, "EPSV") {
+        .Ok(_) => (),
+        .Err(e) => return .Err("$e"),
+    }
+    let ep = read_reply(mut conn)?
+    let ep_code = ep.0
+    let ep_text = ep.1
+    if ep_code == 229 {
+        let at: u64 = ep_text.find("(|||") ?? std.u64.MAX
+        if at != std.u64.MAX {
+            let rest: str = ep_text[at + 4..].clone()
+            let bar: u64 = rest.find("|") ?? std.u64.MAX
+            if bar != std.u64.MAX {
+                let port64: u64 = rcurl.common.parse_u64(rest[0..bar].clone()) ?? 0
+                if port64 > 0 && port64 <= 65535 {
+                    return rcurl.net.connect_host(host.clone(), port64.to_u16(), 10_000)
+                }
+            }
+        }
+    }
+    match send_cmd(conn, "PASV") {
+        .Ok(_) => (),
+        .Err(e) => return .Err("$e"),
+    }
+    let pv = read_reply(mut conn)?
+    if pv.0 != 227 {
+        return .Err("PASV failed: ${pv.1}")
+    }
+    let open: u64 = pv.1.find("(") ?? std.u64.MAX
+    let close: u64 = pv.1.find(")") ?? std.u64.MAX
+    if open == std.u64.MAX || close == std.u64.MAX || close <= open + 1 {
+        return .Err("PASV reply missing address: ${pv.1}")
+    }
+    let inner: str = pv.1[open + 1..close].clone()
+    let parts: Vec<str> = inner.split(",")
+    if parts.len() != 6 {
+        return .Err("PASV reply malformed: ${pv.1}")
+    }
+    let h1: u64 = rcurl.common.parse_u64(parts[0].clone()) ?? 0
+    let h2: u64 = rcurl.common.parse_u64(parts[1].clone()) ?? 0
+    let h3: u64 = rcurl.common.parse_u64(parts[2].clone()) ?? 0
+    let h4: u64 = rcurl.common.parse_u64(parts[3].clone()) ?? 0
+    let p1: u64 = rcurl.common.parse_u64(parts[4].clone()) ?? 0
+    let p2: u64 = rcurl.common.parse_u64(parts[5].clone()) ?? 0
+    let port: u16 = (p1 * 256 + p2).to_u16()
+    let addr: str = if h1 == 0 && h2 == 0 && h3 == 0 && h4 == 0 {
+        host.clone()
+    } else {
+        "${h1}.${h2}.${h3}.${h4}"
+    }
+    rcurl.net.connect_host(addr, port, 10_000)
+}
+
+priv fn read_data(fd: std.os.Fd) -> Result<std.bytes.Bytes, str> needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut buf, 16384) catch { e => return .Err("$e") }
+        if n == 0 {
+            return .Ok(buf)
+        }
+    }
+}
+
+priv fn apply_range(data: Vec<u8>, spec: str) -> Result<Vec<u8>, str> {
+    let s: str = spec.trim().clone()
+    let dash: u64 = s.find("-") ?? std.u64.MAX
+    if dash == std.u64.MAX || s.len() == 0 {
+        return .Err("Invalid range: $spec")
+    }
+    let a: str = s[0..dash].trim().clone()
+    let b: str = s[dash + 1..].trim().clone()
+    let total: i64 = data.len().to_i64()
+    let start: i64 = 0
+    let end: i64 = total - 1
+    if a.len() == 0 {
+        let n64: u64 = match rcurl.common.parse_u64(b) {
+            .Some(v) => v,
+            .None => return .Err("Invalid range: $spec"),
+        }
+        let n: i64 = n64.to_i64()
+        start = if n > total { 0 } else { total - n }
+    } else {
+        let s64: u64 = match rcurl.common.parse_u64(a) {
+            .Some(v) => v,
+            .None => return .Err("Invalid range: $spec"),
+        }
+        start = s64.to_i64()
+        if b.len() > 0 {
+            let e64: u64 = match rcurl.common.parse_u64(b) {
+                .Some(v) => v,
+                .None => return .Err("Invalid range: $spec"),
+            }
+            end = e64.to_i64()
+        }
+    }
+    if total == 0 || start < 0 || start >= total || end >= total || end < start {
+        return .Err("Range not satisfiable: $spec")
+    }
+    let out: Vec<u8> = []
+    let i = start.to_u64()
+    let e: u64 = end.to_u64()
+    while i <= e {
+        out.push(data[i])
+        i += 1
+    }
+    .Ok(out)
+}
+
+priv fn close_conn(move conn: FtpConn) needs { std.sys.Net } {
+    let FtpConn { fd, buf } = conn
+    let _ = buf
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn upload_body(mut conn: FtpConn, data_fd: std.os.Fd, bytes: Vec<u8>, name: str) -> Result<(), str> needs { std.sys.Net } {
+    send_cmd(conn, "STOR $name")?
+    let r1 = read_reply(mut conn)?
+    if r1.0 != 150 && r1.0 != 125 {
+        return .Err("STOR failed: ${r1.1}")
+    }
+    let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(data_fd, bytes)? }
+    match sent {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err("$e"),
+    }
+}
+
+priv fn fetch_list_body(mut conn: FtpConn, data_fd: std.os.Fd) -> Result<std.bytes.Bytes, str> needs { std.sys.Net } {
+    send_cmd(conn, "LIST")?
+    let r1 = read_reply(mut conn)?
+    if r1.0 != 150 && r1.0 != 125 {
+        return .Err("LIST failed: ${r1.1}")
+    }
+    read_data(data_fd)
+}
+
+priv fn finish_transfer(mut conn: FtpConn, what: str) -> Result<(), str> needs { std.sys.Net } {
+    let r = read_reply(mut conn)?
+    if r.0 != 226 && r.0 != 250 {
+        return .Err("$what failed: ${r.1}")
+    }
+    .Ok(())
+}
+
+priv fn ftp_session(mut conn: FtpConn, o: rcurl.cli.CliOptions, parts: FtpUrl) -> Result<(), str> needs { std.sys.Host } {
+    let greeting = read_reply(mut conn)?
+    if greeting.0 != 220 {
+        return .Err("FTP greeting failed: ${greeting.1}")
+    }
+
+    let user: str = "".clone()
+    let pass: str = "".clone()
+    match o.authority {
+        .Some(auth) => {
+            let colon: u64 = auth.find(":") ?? std.u64.MAX
+            if colon == std.u64.MAX {
+                return .Err("User data error")
+            }
+            user = auth[0..colon].clone()
+            pass = auth[colon + 1..].clone()
+        }
+        .None => {
+            user = parts.user.clone()
+            match parts.pass {
+                .Some(p) => pass = p.clone(),
+                .None => return .Err("Password is empty!"),
+            }
+        }
+    }
+    send_cmd(conn, "USER $user")?
+    let ur = read_reply(mut conn)?
+    if ur.0 == 331 {
+        send_cmd(conn, "PASS $pass")?
+        let pr = read_reply(mut conn)?
+        if pr.0 != 230 && pr.0 != 202 {
+            return .Err("Login error with credentials from URL: ${pr.1}")
+        }
+    } else if ur.0 != 230 {
+        return .Err("Login error: ${ur.1}")
+    }
+
+    let cwd_path: str = parts.path.clone()
+    send_cmd(conn, "CWD $cwd_path")?
+    let cw = read_reply(mut conn)?
+    if cw.0 != 250 {
+        return .Err("CWD failed: ${cw.1}")
+    }
+    send_cmd(conn, "TYPE I")?
+    let tr = read_reply(mut conn)?
+    if tr.0 != 200 {
+        return .Err("TYPE I failed: ${tr.1}")
+    }
+
+    if o.upload_file is .Some(_) {
+        let upload_path: str = o.upload_file ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(upload_path.clone()) catch { e => return .Err("$e") }
+        let name = rcurl.fsutil.base_name(upload_path.clone())
+        let data_fd: std.os.Fd = open_data(mut conn, parts.host.clone())?
+        let uploaded = upload_body(mut conn, data_fd, bytes, name)
+        std.sys.Net.close_quiet(move data_fd)
+        uploaded?
+        finish_transfer(mut conn, "STOR")?
+    } else if o.quote is .Some(_) {
+        let quote: str = o.quote ?? ""
+        send_cmd(conn, "SITE $quote")?
+        let r = read_reply(mut conn)?
+        if r.0 < 200 || r.0 >= 300 {
+            return .Err("SITE failed: ${r.1}")
+        }
+    } else {
+        let data_fd: std.os.Fd = open_data(mut conn, parts.host.clone())?
+        let fetched = fetch_list_body(mut conn, data_fd)
+        std.sys.Net.close_quiet(move data_fd)
+        let data = fetched?
+        finish_transfer(mut conn, "LIST")?
+        let list_text = std.text.from_utf8_lossy(data.view_of())
+        let lines: Vec<str> = list_text.lines()
+        let listed: Vec<u8> = std.bytes.of_str(rcurl.common.join(lines, "\n"))
+        let item: Vec<u8> = listed
+        match o.range {
+            .Some(spec) => match apply_range(item.clone(), spec) {
+                .Ok(v) => item = v,
+                .Err(e) => return .Err(e),
+            }
+            .None => (),
+        }
+        match o.output {
+            .Some(path) => {
+                std.sys.Fs.write(path, item) catch { _ => () }
+            }
+            .None => {
+                rcurl.common.outln(std.text.from_utf8_lossy(item.view_of()))
+            }
+        }
+    }
+
+    match send_cmd(conn, "QUIT") {
+        .Ok(_) => {
+            let _ = read_reply(mut conn)
+        }
+        .Err(_) => (),
+    }
+    .Ok(())
+}
+
+/// Runs an FTP request; FTPS and SFTP are delegated to the system curl.
+pub fn run(o: rcurl.cli.CliOptions, url: str) -> u8 needs { std.sys.Host } {
+    let scheme = rcurl.common.lower(match o.url {
+        .Some(u) => {
+            let sep: u64 = u.find("://") ?? std.u64.MAX
+            if sep == std.u64.MAX { "".clone() } else { u[0..sep].clone() }
+        }
+        .None => "".clone(),
+    })
+    if scheme != "ftp" {
+        return rcurl.external.run(o)
+    }
+    let _ = url
+    let target_url: str = match o.url {
+        .Some(u) => u.clone(),
+        .None => "".clone(),
+    }
+    let parts = match parse_url(target_url) {
+        .Ok(p) => p,
+        .Err(e) => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let fd = match rcurl.net.connect_host(parts.host.clone(), parts.port, 30_000) {
+        .Ok(v) => v,
+        .Err(e) => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let conn = FtpConn { fd, buf: std.bytes.Bytes.new() }
+    let session = ftp_session(mut conn, o, parts)
+    close_conn(move conn)
+    match session {
+        .Ok(_) => 0,
+        .Err(message) => {
+            rcurl.common.errln("An error occurred:\n$message")
+            1
+        }
+    }
+}

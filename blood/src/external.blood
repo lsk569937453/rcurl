@@ -1,0 +1,188 @@
+namespace rcurl.external
+
+pub const TIME_FORMAT: str = r#"
+Time breakdown:
+  DNS lookup:      %{time_namelookup}s
+  TCP connect:     %{time_connect}s
+  TLS handshake:   %{time_appconnect}s
+  Total time:      %{time_total}s
+"#
+
+priv fn user_has_header(headers: Vec<str>, name: str) -> bool {
+    for h in headers {
+        let colon: u64 = h.find(":") ?? std.u64.MAX
+        if colon != std.u64.MAX && std.text.eq_ignore_ascii_case(h[0..colon].trim(), name) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn hflag(mut args: Vec<str>, value: str) {
+    args.push("-H".clone())
+    args.push(value.clone())
+}
+
+/// Runs `curl` with equivalent options for features the Blood http client does not expose:
+/// insecure TLS, custom trust roots, HTTP/2 policy, proxies and non-standard methods.
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
+    let url: str = match o.url {
+        .Some(u) => u.clone(),
+        .None => "".clone(),
+    }
+    let args: Vec<str> = rcurl.common.strs(["--silent", "--show-error"])
+
+    let method: str = "GET".clone()
+    let is_head = o.head
+    let has_form = o.form.len() > 0
+    let chosen = method
+    if o.data is .Some(_) {
+        chosen = "POST".clone()
+    }
+    if o.upload_file is .Some(_) {
+        chosen = "PUT".clone()
+    }
+    match o.method {
+        .Some(m) => chosen = m.clone(),
+        .None => (),
+    }
+    if has_form {
+        chosen = "POST".clone()
+    }
+    if is_head {
+        chosen = "HEAD".clone()
+    }
+
+    if !has_form {
+        if o.data is .Some(_) && !user_has_header(o.headers, "Content-Type") {
+            hflag(mut args, "Content-Type: application/x-www-form-urlencoded")
+        }
+        match o.upload_file {
+            .Some(path) => if !user_has_header(o.headers, "Content-Type") {
+                let mime: str = std.mime.from_path(path) ?? "application/octet-stream"
+                hflag(mut args, "Content-Type: ${mime}")
+            },
+            .None => (),
+        }
+    }
+    if !user_has_header(o.headers, "Accept") {
+        hflag(mut args, "Accept: */*")
+    }
+    if !user_has_header(o.headers, "User-Agent") {
+        let ua: str = match o.user_agent {
+            .Some(v) => v.clone(),
+            .None => "rcurl/${rcurl.cli.VERSION}",
+        }
+        hflag(mut args, "User-Agent: ${ua}")
+    }
+    if !user_has_header(o.headers, "Cookie") {
+        match o.cookie {
+            .Some(c) => hflag(mut args, "Cookie: ${c}"),
+            .None => (),
+        }
+    }
+    if !user_has_header(o.headers, "Referer") {
+        match o.referer {
+            .Some(r) => hflag(mut args, "Referer: ${r}"),
+            .None => (),
+        }
+    }
+    if !user_has_header(o.headers, "Range") {
+        match o.range {
+            .Some(r) => {
+                args.push("-r".clone())
+                args.push(r.clone())
+            }
+            .None => (),
+        }
+    }
+    if !user_has_header(o.headers, "Authorization") {
+        match o.authority {
+            .Some(auth) => {
+                args.push("--user".clone())
+                args.push(auth.clone())
+            }
+            .None => (),
+        }
+    }
+    for h in o.headers {
+        args.push("-H".clone())
+        args.push(h.clone())
+    }
+
+    if is_head {
+        args.push("--head".clone())
+    } else {
+        args.push("-X".clone())
+        args.push(chosen)
+    }
+    if has_form {
+        for f in o.form {
+            args.push("--form".clone())
+            args.push(f.clone())
+        }
+    } else if o.data is .Some(d) {
+        args.push("--data-raw".clone())
+        args.push(d.clone())
+    } else if o.upload_file is .Some(f) {
+        args.push("--upload-file".clone())
+        args.push(f.clone())
+    }
+    if o.insecure {
+        args.push("-k".clone())
+    }
+    match o.cert_path {
+        .Some(p) => {
+            args.push("--cacert".clone())
+            args.push(p.clone())
+        }
+        .None => (),
+    }
+    if o.http2_prior_knowledge {
+        args.push("--http2-prior-knowledge".clone())
+    } else if o.http2 {
+        args.push("--http2".clone())
+    }
+    if o.noproxy {
+        args.push("--noproxy".clone())
+        args.push("*".clone())
+    }
+    match o.quote {
+        .Some(q) => {
+            args.push("--quote".clone())
+            args.push(q.clone())
+        }
+        .None => (),
+    }
+    match o.output {
+        .Some(path) => {
+            args.push("--output".clone())
+            args.push(path.clone())
+        }
+        .None => (),
+    }
+    if o.verbosity > 0 {
+        args.push("--verbose".clone())
+    }
+    if o.time {
+        args.push("--write-out".clone())
+        args.push(TIME_FORMAT.clone())
+    }
+    args.push("--".clone())
+    args.push(url)
+
+    let cmd = std.sys.command("curl")
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    let out = std.sys.Process.run_status(cmd) catch { e => {
+        rcurl.common.errln("An error occurred:\n$e")
+        return 1
+    } }
+    match out.status {
+        .Code { code } => code,
+        _ => 1,
+    }
+}

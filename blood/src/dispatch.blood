@@ -1,0 +1,34 @@
+namespace rcurl.dispatch
+
+/// Runs the parsed command.
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, http.Client, std.tasks.Tasks } {
+    match o.quick {
+        .None => match o.url {
+            .Some(u) => {
+                let sep: u64 = u.find("://") ?? std.u64.MAX
+                let scheme: str = if sep == std.u64.MAX { "".clone() } else { rcurl.common.lower(u[0..sep].clone()) }
+                if scheme == "ftp" || scheme == "ftps" || scheme == "sftp" {
+                    rcurl.ftpcmd.run(o, u.clone())
+                } else {
+                    rcurl.httpcmd.run(o)
+                }
+            }
+            .None => rcurl.httpcmd.run(o),
+        },
+        .Some(rcurl.cli.QuickCommand.Ping { target }) => rcurl.pingcmd.run(target),
+        .Some(rcurl.cli.QuickCommand.Disk { target }) => rcurl.diskcmd.run(target),
+        .Some(rcurl.cli.QuickCommand.Count { target }) => rcurl.countcmd.run(target),
+        .Some(rcurl.cli.QuickCommand.Git { target }) => rcurl.gitstats.run(o, target),
+        .Some(rcurl.cli.QuickCommand.Telnet { host, port }) => {
+            rcurl.telnetcmd.run(host, port)
+        }
+        .Some(rcurl.cli.QuickCommand.Ns { domain }) => rcurl.dnscmd.run(domain),
+        .Some(rcurl.cli.QuickCommand.Whois { target }) => rcurl.whoiscmd.run(o, target),
+        .Some(rcurl.cli.QuickCommand.Port { port, kill }) => rcurl.portcmd.run(o, port, kill),
+        .Some(rcurl.cli.QuickCommand.Lt {
+            url, concurrency, duration_ms, requests, headers, body, timeout_ms,
+        }) => rcurl.ltcmd.run(o, url, concurrency, duration_ms, requests, headers, body, timeout_ms),
+        .Some(rcurl.cli.QuickCommand.Clean { target, yes }) => rcurl.cleancmd.run(target, yes),
+        .Some(rcurl.cli.QuickCommand.Pull { keyword, target, dry_run, jobs }) => rcurl.pullcmd.run(keyword, target, dry_run, jobs),
+    }
+}

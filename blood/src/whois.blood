@@ -1,0 +1,116 @@
+namespace rcurl.whoiscmd
+
+/// Determines the WHOIS server for a domain or IP address.
+pub fn server_for(target: str) -> str {
+    let lower = rcurl.common.lower(target)
+    let dot: u64 = std.text.rfind(lower, ".") ?? std.u64.MAX
+    let tld: str = if dot == std.u64.MAX { lower.clone() } else { lower[dot + 1..].clone() }
+    let matched = match tld {
+        "com" | "net" => "whois.verisign-grs.com",
+        "org" => "whois.pir.org",
+        "info" => "whois.afilias.net",
+        "biz" => "whois.biz",
+        "name" => "whois.nic.name",
+        "mobi" => "whois.dotmobiregistry.net",
+        "online" | "site" => "whois.nic.online",
+        "xyz" => "whois.nic.xyz",
+        "tech" => "whois.nic.tech",
+        "app" => "whois.nic.google",
+        "io" => "whois.nic.io",
+        "ai" => "whois.nic.ai",
+        "co" => "whois.nic.co",
+        "me" => "whois.nic.me",
+        "tv" => "whois.nic.tv",
+        "gg" => "whois.nic.gg",
+        "cc" => "whois.nic.cc",
+        "us" => "whois.nic.us",
+        "uk" => "whois.nic.uk",
+        "de" => "whois.denic.de",
+        "fr" => "whois.nic.fr",
+        "cn" => "whois.cnnic.cn",
+        "jp" => "whois.jprs.jp",
+        "kr" => "whois.kr",
+        "ru" => "whois.tld.ru",
+        "ca" => "whois.ca.fury.ca",
+        "au" => "whois.auda.org.au",
+        "br" => "whois.registro.br",
+        "nl" => "whois.domain-registry.nl",
+        "es" => "whois.nic.es",
+        "it" => "whois.nic.it",
+        "ch" => "whois.nic.ch",
+        "at" => "whois.nic.at",
+        "be" => "whois.dns.be",
+        "se" => "whois.iis.se",
+        "no" => "whois.norid.no",
+        "pl" => "whois.dns.pl",
+        "dk" => "whois.dk-hostmaster.dk",
+        "fi" => "whois.fi",
+        "gr" => "whois.ripe.net",
+        "eu" => "whois.eu",
+        "in" => "whois.registry.in",
+        "sg" => "whois.sgnic.sg",
+        "my" => "whois.mynic.my",
+        "th" => "whois.thnic.co.th",
+        "vn" => "whois.nic.vn",
+        "id" => "whois.id",
+        "ph" => "whois.dot.ph",
+        "tw" => "whois.twnic.net.tw",
+        "hk" => "whois.hkirc.hk",
+        "nz" => "whois.srs.net.nz",
+        "za" => "whois.registry.net.za",
+        "mx" => "whois.mx",
+        _ => "",
+    }
+    if matched != "" {
+        return matched.clone()
+    }
+    let is_ip = match (try std.sys.SocketAddr.parse_ip(target, 0)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    if is_ip {
+        "whois.arin.net".clone()
+    } else {
+        "whois.iana.org".clone()
+    }
+}
+
+/// Runs a WHOIS query against port 43.
+pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host } {
+    let server = server_for(target)
+    if o.verbosity > 0 {
+        rcurl.common.errln("Connecting to WHOIS server: $server")
+    }
+    let fd: std.os.Fd = match rcurl.net.connect_host(server.clone(), 43, 10_000) {
+        .Ok(f) => f,
+        .Err(message) => {
+            rcurl.common.errln("An error occurred:\n$message")
+            return 1
+        }
+    }
+    if o.verbosity > 0 {
+        rcurl.common.errln("Connected, querying: $target")
+    }
+    let query = "$target\r\n"
+    match rcurl.net.send_all(fd, query) {
+        .Ok(_) => (),
+        .Err(message) => {
+            std.sys.Net.close_quiet(move fd)
+            rcurl.common.errln("An error occurred:\n$message")
+            return 1
+        }
+    }
+    match rcurl.net.read_all(fd, 16 * 1024 * 1024) {
+        .Ok(buf) => {
+            std.sys.Net.close_quiet(move fd)
+            let text = std.text.from_utf8_lossy(buf.view_of())
+            rcurl.common.out(text)
+            0
+        }
+        .Err(message) => {
+            std.sys.Net.close_quiet(move fd)
+            rcurl.common.errln("An error occurred:\n$message")
+            1
+        }
+    }
+}

@@ -1,0 +1,132 @@
+namespace rcurl.countcmd
+
+priv fn is_binary(data: [u8]) -> bool {
+    let n: u64 = if data.len() < 8192 { data.len() } else { 8192 }
+    let i: u64 = 0
+    while i < n {
+        if data[i] == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn count_lines_in(data: [u8]) -> u64 {
+    let lines: u64 = 0
+    let i: u64 = 0
+    while i < data.len() {
+        if data[i] == '\n' {
+            lines += 1
+        }
+        i += 1
+    }
+    if data.len() > 0 && data[data.len() - 1] != '\n' {
+        lines += 1
+    }
+    lines
+}
+
+/// Counts lines of a candidate file, returning `(extension, lines)` or None when it is binary.
+priv fn count_file(path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let ext = rcurl.fsutil.extension_of(path)
+    if ext.len() == 0 {
+        return .None
+    }
+    let bytes: Vec<u8> = std.sys.Fs.read(path) catch { _ => return .None }
+    if is_binary(bytes.view_of()) {
+        return .None
+    }
+    let valid = match (try std.text.from_utf8_slice(bytes.view_of())) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    if !valid {
+        return .None
+    }
+    .Some((ext, count_lines_in(bytes.view_of())))
+}
+
+/// Aggregates line counts by file extension under `target`.
+pub fn run(target: str) -> u8 needs { std.sys.Host } {
+    let start = std.time.Timer.start()
+    let st = match (try std.sys.Fs.stat(target)) {
+        .Ok(s) => s,
+        .Err(_) => {
+            rcurl.common.errln("An error occurred:\ncount: path does not exist: $target")
+            return 1
+        }
+    }
+    let files: Vec<str> = []
+    if st.kind is .File {
+        if rcurl.fsutil.extension_of(target).len() > 0 {
+            files.push(target.clone())
+        }
+    } else if st.kind is .Dir {
+        let roots: Vec<str> = []
+        roots.push(target.clone())
+        let opts = walk.Options.from_strs(roots)
+        opts.sorted = false
+        let w = walk.Walk.new(move opts)
+        while w.next() is .Some(entry) {
+            if entry.kind is .File {
+                let p = entry.path.to_str_lossy()
+                let rel = rcurl.fsutil.relative_to(target, p.clone())
+                if !rcurl.fsutil.has_count_skip_segment(rel) {
+                    files.push(p)
+                }
+            }
+        }
+    }
+
+    // (extension, file count, line count), kept sorted by extension.
+    let groups: Vec<(str, u64, u64)> = []
+    for f in files {
+        match count_file(f) {
+            .Some(pair) => {
+                let ext: str = pair.0
+                let lines: u64 = pair.1
+                let found = false
+                for i in 0..groups.len() {
+                    if groups[i].0 == ext {
+                        groups[i].1 += 1
+                        groups[i].2 += lines
+                        found = true
+                        break
+                    }
+                }
+                if !found {
+                    groups.push((ext, 1, lines))
+                }
+            }
+            .None => (),
+        }
+    }
+    groups.sort_by { a, b => a.0.cmp(b.0) }
+
+    let total_files: u64 = 0
+    let total_lines: u64 = 0
+    rcurl.common.outln("Line count for: $target")
+    let h1 = rcurl.common.pad_right("Extension", 20)
+    let h2 = rcurl.common.pad_left("Files", 12)
+    let h3 = rcurl.common.pad_left("Lines", 12)
+    rcurl.common.outln("$h1 $h2 $h3")
+    rcurl.common.outln(rcurl.common.repeat("-", 46))
+    for g in groups {
+        total_files += g.1
+        total_lines += g.2
+        let c1 = rcurl.common.pad_right(g.0, 20)
+        let c2 = rcurl.common.pad_left("${g.1}", 12)
+        let c3 = rcurl.common.pad_left("${g.2}", 12)
+        rcurl.common.outln("$c1 $c2 $c3")
+    }
+    rcurl.common.outln(rcurl.common.repeat("-", 46))
+    let t1 = rcurl.common.pad_right("TOTAL", 20)
+    let t2 = rcurl.common.pad_left("${total_files}", 12)
+    let t3 = rcurl.common.pad_left("${total_lines}", 12)
+    rcurl.common.outln("$t1 $t2 $t3")
+    rcurl.common.outln("")
+    let elapsed = start.elapsed_ms()
+    rcurl.common.outln("Time elapsed: ${rcurl.common.format_duration_ms(elapsed)}")
+    0
+}

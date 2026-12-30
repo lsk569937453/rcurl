@@ -1,0 +1,235 @@
+namespace rcurl.history
+
+@derive(std.Json)
+pub struct HistoryEntry {
+    pub command: str,
+}
+
+/// The `~/.rcurl` directory holding request history.
+pub fn history_dir() -> str needs { std.sys.Env } {
+    std.path.join(rcurl.common.home_dir(), ".rcurl")
+}
+
+/// The request-history JSON file path.
+pub fn history_path() -> str needs { std.sys.Env } {
+    std.path.join(history_dir(), "rcurl.req")
+}
+
+/// Reads all history entries; a missing or malformed file reads as an empty history.
+pub fn load_entries() -> Vec<HistoryEntry> needs { std.sys.Env, std.sys.Fs } {
+    let path = history_path()
+    let present = std.sys.Fs.exists(path) catch { _ => false }
+    if !present {
+        return []
+    }
+    let content = std.sys.Fs.read_text(path) catch { _ => return [] }
+    std.json.decode<Vec<HistoryEntry>>(content) catch { _ => [] }
+}
+
+/// Prepends `command` to the history, removing any older identical entry.
+pub fn save_request(command: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = history_dir()
+    let present = std.sys.Fs.exists(dir) catch { _ => false }
+    if !present {
+        std.sys.Fs.make_dir_all(dir) catch { e => return .Err("$e") }
+    }
+    let old = load_entries()
+    let entries: Vec<HistoryEntry> = []
+    entries.push(HistoryEntry { command: command.clone() })
+    for entry in move old {
+        if entry.command != command {
+            entries.push(entry)
+        }
+    }
+    let json = std.json.encode_pretty<Vec<HistoryEntry>>(entries)
+    let bytes: Vec<u8> = std.bytes.of_str(json)
+    let path = history_path()
+    std.sys.Fs.write(path, bytes) catch { e => return .Err("$e") }
+    .Ok(())
+}
+
+/// Reconstructs the human-readable command line recorded in history.
+pub fn command_from_cli(cli: rcurl.cli.CliOptions) -> str {
+    match cli.quick {
+        .Some(rcurl.cli.QuickCommand.Ping { target }) => return "rcurl p $target",
+        .Some(rcurl.cli.QuickCommand.Disk { target }) => return "rcurl d $target",
+        .Some(rcurl.cli.QuickCommand.Count { target }) => return "rcurl c $target",
+        .Some(rcurl.cli.QuickCommand.Git { target }) => return "rcurl g $target",
+        .Some(rcurl.cli.QuickCommand.Telnet { host, port }) => return "rcurl t $host $port",
+        .Some(rcurl.cli.QuickCommand.Ns { domain }) => return "rcurl ns $domain",
+        .Some(rcurl.cli.QuickCommand.Whois { target }) => return "rcurl w $target",
+        .Some(rcurl.cli.QuickCommand.Port { port, kill }) => {
+            let cmd = "rcurl port".clone()
+            match port {
+                .Some(p) => {
+                    cmd.push(" $p")
+                    if kill {
+                        cmd.push(" --kill")
+                    }
+                }
+                .None => (),
+            }
+            return cmd
+        }
+        .Some(rcurl.cli.QuickCommand.Lt {
+            url, concurrency, duration_ms, requests, headers, body, timeout_ms,
+        }) => {
+            let cmd = "rcurl lt $url -c $concurrency".clone()
+            match duration_ms {
+                .Some(ms) => cmd.push(" -d ${rcurl.common.format_lt_duration(ms)}"),
+                .None => cmd.push(" -r $requests"),
+            }
+            for h in headers {
+                cmd.push(" -H '${rcurl.common.escape_single_quotes(h.0)}:${rcurl.common.escape_single_quotes(h.1)}'")
+            }
+            match body {
+                .Some(b) => cmd.push(" -b '${rcurl.common.escape_single_quotes(b)}'"),
+                .None => (),
+            }
+            if timeout_ms != 500 {
+                cmd.push(" --timeout ${rcurl.common.format_lt_duration(timeout_ms)}")
+            }
+            return cmd
+        }
+        .Some(rcurl.cli.QuickCommand.Clean { target, yes }) => {
+            let cmd = "rcurl clean $target".clone()
+            if yes {
+                cmd.push(" --yes")
+            }
+            return cmd
+        }
+        .Some(rcurl.cli.QuickCommand.Pull { keyword, target, dry_run, jobs }) => {
+            let cmd = "rcurl pull $keyword $target".clone()
+            if dry_run {
+                cmd.push(" --dry-run")
+            }
+            if jobs != rcurl.cli.DEFAULT_PULL_JOBS {
+                cmd.push(" -j $jobs")
+            }
+            return cmd
+        }
+        .None => (),
+    }
+
+    let cmd = "rcurl".clone()
+    match cli.method {
+        .Some(m) => cmd.push(" -X $m"),
+        .None => (),
+    }
+    match cli.data {
+        .Some(d) => cmd.push(" -d '${rcurl.common.escape_single_quotes(d)}'"),
+        .None => (),
+    }
+    for form in cli.form {
+        cmd.push(" -F '${rcurl.common.escape_single_quotes(form)}'")
+    }
+    for header in cli.headers {
+        cmd.push(" -H '${rcurl.common.escape_single_quotes(header)}'")
+    }
+    match cli.cert_path {
+        .Some(c) => cmd.push(" -c '${rcurl.common.escape_single_quotes(c)}'"),
+        .None => (),
+    }
+    match cli.authority {
+        .Some(u) => cmd.push(" -u '${rcurl.common.escape_single_quotes(u)}'"),
+        .None => (),
+    }
+    match cli.user_agent {
+        .Some(a) => cmd.push(" -A '${rcurl.common.escape_single_quotes(a)}'"),
+        .None => (),
+    }
+    match cli.cookie {
+        .Some(b) => cmd.push(" -b '${rcurl.common.escape_single_quotes(b)}'"),
+        .None => (),
+    }
+    match cli.referer {
+        .Some(e) => cmd.push(" -e '${rcurl.common.escape_single_quotes(e)}'"),
+        .None => (),
+    }
+    match cli.output {
+        .Some(o) => cmd.push(" -o '${rcurl.common.escape_single_quotes(o)}'"),
+        .None => (),
+    }
+    match cli.upload_file {
+        .Some(t) => cmd.push(" -T '${rcurl.common.escape_single_quotes(t)}'"),
+        .None => (),
+    }
+    match cli.quote {
+        .Some(q) => cmd.push(" -Q '${rcurl.common.escape_single_quotes(q)}'"),
+        .None => (),
+    }
+    if cli.insecure {
+        cmd.push(" -k")
+    }
+    if cli.head {
+        cmd.push(" -I")
+    }
+    match cli.range {
+        .Some(r) => cmd.push(" -r '${rcurl.common.escape_single_quotes(r)}'"),
+        .None => (),
+    }
+    for _ in 0..cli.verbosity {
+        cmd.push(" -v")
+    }
+    if cli.http2 {
+        cmd.push(" --http2")
+    }
+    if cli.http2_prior_knowledge {
+        cmd.push(" --http2-prior-knowledge")
+    }
+    if cli.noproxy {
+        cmd.push(" --noproxy")
+    }
+    if cli.time {
+        cmd.push(" --time")
+    }
+    if cli.tls_info {
+        cmd.push(" --tls-info")
+    }
+    if cli.cert_info {
+        cmd.push(" --cert-info")
+    }
+    if cli.tls_info_json {
+        cmd.push(" --tls-info-json")
+    }
+    if cli.cert_info_json {
+        cmd.push(" --cert-info-json")
+    }
+    match cli.url {
+        .Some(u) => {
+            cmd.push(" ")
+            cmd.push(u)
+        }
+        .None => (),
+    }
+    cmd
+}
+
+/// Truncates a command from the middle so the prefix and suffix stay visible.
+pub fn display_command(command: str, max_length: u64) -> str {
+    if max_length <= 3 {
+        return "...".clone()
+    }
+    let total = std.text.char_count(command)
+    if total <= max_length {
+        return command.clone()
+    }
+    let half = (max_length - 3) / 2
+    let at: u64 = 0
+    let seen: u64 = 0
+    while seen < half {
+        let d = std.text.decode_char(command, at)
+        at += d.len
+        seen += 1
+    }
+    let head = command[0..at].clone()
+    let tail_start_char = total - half
+    let at2: u64 = at
+    while seen < tail_start_char {
+        let d = std.text.decode_char(command, at2)
+        at2 += d.len
+        seen += 1
+    }
+    let tail = command[at2..].clone()
+    "${head}...${tail}"
+}

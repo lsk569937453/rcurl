@@ -1,0 +1,444 @@
+namespace rcurl.common
+
+/// Writes text to standard output, ignoring a closed pipe or other output failure.
+pub fn out(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch { _ => () }
+}
+
+/// Writes one line to standard output.
+pub fn outln(s: str) needs { std.sys.Stdio } {
+    out("$s\n")
+}
+
+/// Writes one line to standard error.
+pub fn errln(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+/// Repeats `s` `n` times.
+pub fn repeat(s: str, n: u64) -> str {
+    let r: str = ""
+    for _ in 0..n {
+        r.push(s)
+    }
+    r
+}
+
+/// Spools `s` to at least `width` characters, padding on the right.
+pub fn pad_right(s: str, width: u64) -> str {
+    let count = std.text.char_count(s)
+    if count >= width {
+        s.clone()
+    } else {
+        let r = s.clone()
+        r.push(repeat(" ", width - count))
+        r
+    }
+}
+
+/// Pads `s` on the left to at least `width` characters.
+pub fn pad_left(s: str, width: u64) -> str {
+    let count = std.text.char_count(s)
+    if count >= width {
+        s.clone()
+    } else {
+        let r: str = repeat(" ", width - count)
+        r.push(s)
+        r
+    }
+}
+
+/// Human readable byte count using 1024-based units.
+pub fn format_bytes(bytes: u64) -> str {
+    let kb: u64 = 1024
+    let mb: u64 = kb * 1024
+    let gb: u64 = mb * 1024
+    let tb: u64 = gb * 1024
+    if bytes >= tb {
+        "${std.text.fmt_f64_fixed(bytes.to_f64() / tb.to_f64(), 2)} TB"
+    } else if bytes >= gb {
+        "${std.text.fmt_f64_fixed(bytes.to_f64() / gb.to_f64(), 2)} GB"
+    } else if bytes >= mb {
+        "${std.text.fmt_f64_fixed(bytes.to_f64() / mb.to_f64(), 2)} MB"
+    } else if bytes >= kb {
+        "${std.text.fmt_f64_fixed(bytes.to_f64() / kb.to_f64(), 2)} KB"
+    } else {
+        "${bytes} B"
+    }
+}
+
+/// Formats a millisecond duration the way the original rcurl progress output did.
+pub fn format_duration_ms(ms: u64) -> str {
+    if ms >= 60_000 {
+        let minutes = ms / 60_000
+        let rem = ms % 60_000
+        "${minutes}m ${std.text.fmt_f64_fixed(rem.to_f64() / 1000.0, 2)}s"
+    } else if ms >= 1000 {
+        "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 2)}s"
+    } else {
+        "${ms}ms"
+    }
+}
+
+/// Display width used by the tables: ASCII counts one column, everything else two.
+pub fn display_width(s: str) -> u64 {
+    let width: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let cp: u32 = d.c
+        if cp < 128 {
+            width += 1
+        } else {
+            width += 2
+        }
+        at += d.len
+    }
+    width
+}
+
+/// Truncates `s` to `max_width` display columns, appending `...` when it does not fit.
+pub fn truncate_for_display(s: str, max_width: u64) -> str {
+    let result: str = ""
+    let width: u64 = 0
+    let at: u64 = 0
+    let total = s.len()
+    while at < total {
+        let d = std.text.decode_char(s, at)
+        let cp: u32 = d.c
+        let w: u64 = if cp < 128 { 1 } else { 2 }
+        if width + w > max_width {
+            break
+        }
+        std.text.push_char(mut result, d.c)
+        width += w
+        at += d.len
+    }
+    if at < total {
+        while !result.is_empty() && width + 3 > max_width {
+            // Drop the last scalar from `result` and its display width.
+            let new_len = result.len() - 1
+            while new_len > 0 && !result.is_char_boundary(new_len) {
+                new_len -= 1
+            }
+            let d = std.text.decode_char(result, new_len)
+            let cp: u32 = d.c
+            if cp < 128 {
+                width -= 1
+            } else {
+                width -= 2
+            }
+            result = result[0..new_len].clone()
+        }
+        result.push("...")
+    }
+    result
+}
+
+/// Escapes single quotes for a POSIX single-quoted shell word.
+pub fn escape_single_quotes(s: str) -> str {
+    s.replace("'", "'\\''")
+}
+
+/// True for an ASCII digit byte.
+pub fn is_digit_byte(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Parses an unsigned integer with the strict std parser.
+pub fn parse_u64(s: str) -> Option<u64> {
+    let v: u64 = std.num.parse_u64(s) catch { _ => { return .None } }
+    .Some(v)
+}
+
+/// Parses a duration such as `30s`, `500ms`, `10m` or `1d` into milliseconds.
+pub fn parse_duration_ms(s: str) -> Result<u64, str> {
+    let at: u64 = 0
+    while at < s.len() && is_digit_byte(s.byte(at)) {
+        at += 1
+    }
+    if at == 0 {
+        return .Err("Invalid format. Must include a unit (e.g., 30s, 10m).")
+    }
+    if at == s.len() {
+        return .Err("Invalid format. Must include a unit (e.g., 30s, 10m).")
+    }
+    let num_part = s[0..at]
+    let unit = s[at..]
+    let value: u64 = match parse_u64(num_part) {
+        .Some(v) => v,
+        .None => return .Err("Invalid number: '$num_part'"),
+    }
+    match unit {
+        "s" => .Ok(value * 1000),
+        "ms" => .Ok(value),
+        "m" => .Ok(value * 60 * 1000),
+        "d" => .Ok(value * 24 * 60 * 60 * 1000),
+        _ => .Err("Unsupported time unit: '$unit'. Use 's', 'ms', 'm', or 'd'."),
+    }
+}
+
+/// Formats millisecond durations into the canonical `lt` history unit.
+pub fn format_lt_duration(ms: u64) -> str {
+    let secs = ms / 1000
+    if secs == 0 {
+        "${ms}ms"
+    } else if secs % 86400 == 0 {
+        "${secs / 86400}d"
+    } else if secs % 60 == 0 {
+        "${secs / 60}m"
+    } else {
+        "${secs}s"
+    }
+}
+
+/// Lowercases ASCII text.
+pub fn lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            c += 32
+        }
+        b.push_byte(c)
+        i += 1
+    }
+    b.to_str() ?? ""
+}
+
+/// Joins strings with a separator.
+pub fn join(parts: Vec<str>, sep: str) -> str {
+    std.text.join(parts, sep)
+}
+
+/// Returns the tail of `s` containing at most `max_chars` Unicode scalars.
+pub fn tail_chars(s: str, max_chars: u64) -> str {
+    let total = std.text.char_count(s)
+    if total <= max_chars {
+        return s.clone()
+    }
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if seen >= total - max_chars {
+            return s[at..].clone()
+        }
+        seen += 1
+        at += d.len
+    }
+    ""
+}
+
+/// The user's home directory, falling back to the current directory.
+pub fn home_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        match std.sys.Env.var("USERPROFILE") {
+            .Some(v) => if !v.is_empty() { return v },
+            .None => (),
+        }
+        let drive = std.sys.Env.var("HOMEDRIVE")
+        let path = std.sys.Env.var("HOMEPATH")
+        if drive is .Some(d) && path is .Some(p) {
+            if !d.is_empty() && !p.is_empty() {
+                return std.path.join(d, p[1..].clone())
+            }
+        }
+        "."
+    } else {
+        match std.sys.Env.var("HOME") {
+            .Some(v) => if !v.is_empty() { v } else { "." },
+            .None => ".",
+        }
+    }
+}
+
+/// Reads all available standard input until EOF.
+pub fn read_all_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut buf) catch { _ => { return buf } }
+        if n == 0 {
+            return buf
+        }
+    }
+}
+
+/// Line-oriented standard input reader that keeps unconsumed bytes between calls.
+pub struct StdinReader {
+    pub buf: std.bytes.Bytes,
+    pub scan: u64,
+    pub eof: bool,
+}
+
+pub fn stdin_reader() -> StdinReader {
+    StdinReader { buf: std.bytes.Bytes.new(), scan: 0, eof: false }
+}
+
+pub fn StdinReader.read_line(mut r: StdinReader) -> Option<str> needs { std.sys.Stdio } {
+    loop {
+        let view: [u8] = r.buf.view_of()
+        let i = r.scan
+        while i < view.len() {
+            if view[i] == '\n' {
+                let end = i
+                if end > 0 && view[end - 1] == '\r' {
+                    end -= 1
+                }
+                let line = std.text.from_utf8_lossy(view[0..end])
+                let rest = std.bytes.Bytes.new()
+                if i + 1 < view.len() {
+                    rest.push_bytes(view[i + 1..])
+                }
+                r.buf = rest
+                r.scan = 0
+                return .Some(line)
+            }
+            i += 1
+        }
+        r.scan = view.len()
+        if r.eof {
+            if r.buf.len() == 0 {
+                return .None
+            }
+            let text = std.text.from_utf8_lossy(r.buf.view_of())
+            r.buf.clear()
+            r.scan = 0
+            return .Some(text)
+        }
+        let n = std.sys.Stdio.read_in(mut r.buf) catch { _ => { r.eof = true; return .None } }
+        if n == 0 {
+            r.eof = true
+        }
+    }
+}
+
+/// Whether a finished command exited with code 0.
+pub fn exit_ok(out: std.sys.Output) -> bool {
+    match out.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+/// Splits text on CR and LF bytes, keeping empty segments.
+pub fn split_lines_crlf(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\r' || b == '\n' {
+            let line: str = buf.to_str() ?? ""
+            out.push(line)
+            buf.clear()
+        } else {
+            buf.push_byte(b)
+        }
+        i += 1
+    }
+    out.push(buf.to_str() ?? "")
+    out
+}
+
+/// Builds an owned `Vec<str>` from string literals or borrowed strings.
+pub fn strs(items: [str]) -> Vec<str> {
+    let v: Vec<str> = Vec.with_capacity(items.len())
+    for item in items {
+        v.push(item.clone())
+    }
+    v
+}
+
+/// Runs `program` with `args`, capturing stdout and stderr, mapping spawn errors to text.
+pub fn run_capture(program: str, args: Vec<str>) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(out) => .Ok(out),
+        .Err(e) => .Err("$e"),
+    }
+}
+
+/// Local wall-clock line in the style `Wed Dec 30 12:00:00 2026`.
+pub fn local_time_line() -> str needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    let dt = std.time.local(ts) catch { _ => return "${ts}" }
+    let d = dt.date
+    let t = dt.time
+    let wd = std.time.weekday_short(std.time.weekday(d))
+    let mo = std.time.month_short(d.month)
+    let day_u: u64 = d.day.to_u64()
+    let hour_u: u64 = t.hour.to_u64()
+    let minute_u: u64 = t.minute.to_u64()
+    let second_u: u64 = t.second.to_u64()
+    let dd = pad_left("${day_u}", 2)
+    let hh = pad_left("${hour_u}", 2)
+    let mm = pad_left("${minute_u}", 2)
+    let ss = pad_left("${second_u}", 2)
+    "${wd} ${mo} ${dd} ${hh}:${mm}:${ss} ${d.year}"
+}
+
+/// Parses a signed integer.
+pub fn parse_i64(s: str) -> Option<i64> {
+    let v: i64 = std.num.parse_i64(s) catch { _ => { return .None } }
+    .Some(v)
+}
+
+/// The system temporary directory, falling back to the current directory.
+pub fn temp_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("TEMP") {
+        .Some(v) => if v.len() > 0 { return v },
+        .None => (),
+    }
+    match std.sys.Env.var("TMP") {
+        .Some(v) => if v.len() > 0 { return v },
+        .None => (),
+    }
+    ".".clone()
+}
+
+/// Escapes text for embedding inside JSON double quotes.
+pub fn json_escape(s: str) -> str {
+    let out: str = ""
+    let digits = "0123456789abcdef"
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let cp: u32 = d.c
+        if cp == '"' {
+            out.push("\\\"")
+        } else if cp == '\\' {
+            out.push("\\\\")
+        } else if cp == '\n' {
+            out.push("\\n")
+        } else if cp == '\r' {
+            out.push("\\r")
+        } else if cp == '\t' {
+            out.push("\\t")
+        } else if cp < 32 {
+            out.push("\\u00")
+            let hi: u32 = cp / 16
+            let lo: u32 = cp % 16
+            let hs: str = digits[hi.to_u64()..hi.to_u64() + 1].clone()
+            let ls: str = digits[lo.to_u64()..lo.to_u64() + 1].clone()
+            out.push(hs)
+            out.push(ls)
+        } else {
+            std.text.push_char(mut out, d.c)
+        }
+        at += d.len
+    }
+    out
+}
+
+/// Escapes text for HTML body and attribute content.
+pub fn html_escape(s: str) -> str {
+    let t: str = s.replace("&", "&amp;")
+    let u: str = t.replace("<", "&lt;")
+    let v: str = u.replace(">", "&gt;")
+    v.replace("\"", "&quot;")
+}

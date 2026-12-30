@@ -1,0 +1,448 @@
+namespace rcurl.tlsinfo
+
+priv fn arg_after(text: str, prefix: str) -> Option<str> {
+    let at: u64 = text.find(prefix) ?? std.u64.MAX
+    if at == std.u64.MAX {
+        return .None
+    }
+    .Some(text[at + prefix.len()..].trim().clone())
+}
+
+priv fn line_after(text: str, prefix: str) -> Option<str> {
+    for raw in text.lines() {
+        let line: str = raw.trim().clone()
+        if line.starts_with(prefix) {
+            let rest: str = line[prefix.len()..].trim().clone()
+            if rest.len() > 0 {
+                return .Some(rest)
+            }
+        }
+    }
+    .None
+}
+
+priv fn value_after_colon(text: str, needle: str) -> Option<str> {
+    let at: u64 = text.find(needle) ?? std.u64.MAX
+    if at == std.u64.MAX {
+        return .None
+    }
+    let rest: str = text[at + needle.len()..].clone()
+    for raw in rest.lines() {
+        let line: str = raw.trim().clone()
+        if line.len() == 0 {
+            continue
+        }
+        if line.starts_with(":") {
+            return .Some(line[1..].trim().clone())
+        }
+        return .Some(line.clone())
+    }
+    .None
+}
+
+priv fn json_str(value: str) -> str {
+    let out = "\"".clone()
+    out.push(rcurl.common.json_escape(value))
+    out.push("\"")
+    out
+}
+
+priv fn month_number(name: str) -> Option<u32> {
+    match name {
+        "Jan" => .Some(1),
+        "Feb" => .Some(2),
+        "Mar" => .Some(3),
+        "Apr" => .Some(4),
+        "May" => .Some(5),
+        "Jun" => .Some(6),
+        "Jul" => .Some(7),
+        "Aug" => .Some(8),
+        "Sep" => .Some(9),
+        "Oct" => .Some(10),
+        "Nov" => .Some(11),
+        "Dec" => .Some(12),
+        _ => .None,
+    }
+}
+
+struct CertDate {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub valid: bool,
+}
+
+priv fn parse_cert_date(text: str) -> CertDate {
+    let parts = std.text.split_whitespace(text)
+    if parts.len() < 5 {
+        return CertDate { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, valid: false }
+    }
+    let month: u32 = month_number(parts[0].clone()) ?? 0
+    let day: u32 = (rcurl.common.parse_u64(parts[1].clone()) ?? 0).to_u32()
+    let tparts = parts[2].split(":")
+    if tparts.len() < 3 {
+        return CertDate { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, valid: false }
+    }
+    let hour: u32 = (rcurl.common.parse_u64(tparts[0].clone()) ?? 0).to_u32()
+    let minute: u32 = (rcurl.common.parse_u64(tparts[1].clone()) ?? 0).to_u32()
+    let sec: i64 = rcurl.common.parse_i64(tparts[2].clone()) ?? 0
+    let year: i32 = (rcurl.common.parse_i64(parts[3].clone()) ?? 0).to_i32()
+    CertDate { year, month, day, hour, minute, second: sec.to_u32(), valid: month > 0 && year > 0 }
+}
+
+priv fn cert_date_epoch(d: CertDate) -> i64 {
+    if !d.valid {
+        return 0
+    }
+    let mon_u8: u8 = d.month.to_u8()
+    let day_u8: u8 = d.day.to_u8()
+    let mon: std.time.Month = std.time.Month(mon_u8)
+    let day: std.time.Day = std.time.Day(day_u8)
+    let date = match (try std.time.date(d.year, mon, day)) {
+        .Ok(v) => v,
+        .Err(_) => return 0,
+    }
+    let days = std.time.days_from_civil(date)
+    days * 86400 + d.hour.to_i64() * 3600 + d.minute.to_i64() * 60 + d.second.to_i64()
+}
+
+priv fn cert_date_iso(d: CertDate) -> str {
+    if !d.valid {
+        return "".clone()
+    }
+    let mo: str = if d.month < 10 { "0${d.month}" } else { "${d.month}" }
+    let da: str = if d.day < 10 { "0${d.day}" } else { "${d.day}" }
+    let hh: str = if d.hour < 10 { "0${d.hour}" } else { "${d.hour}" }
+    let mi: str = if d.minute < 10 { "0${d.minute}" } else { "${d.minute}" }
+    let ss: str = if d.second < 10 { "0${d.second}" } else { "${d.second}" }
+    "${d.year}-${mo}-${da}T${hh}:${mi}:${ss}Z"
+}
+
+priv fn simple_issuer(issuer: str) -> str {
+    let cn: u64 = issuer.find("CN=") ?? std.u64.MAX
+    if cn != std.u64.MAX {
+        let rest: str = issuer[cn + 3..].clone()
+        let comma: u64 = rest.find(",") ?? std.u64.MAX
+        let v: str = if comma == std.u64.MAX { rest } else { rest[0..comma].clone() }
+        return v.trim().clone()
+    }
+    let o: u64 = issuer.find("O=") ?? std.u64.MAX
+    if o != std.u64.MAX {
+        let rest: str = issuer[o + 2..].clone()
+        let comma: u64 = rest.find(",") ?? std.u64.MAX
+        let v: str = if comma == std.u64.MAX { rest } else { rest[0..comma].clone() }
+        return v.trim().clone()
+    }
+    issuer.clone()
+}
+
+struct CertDetails {
+    pub subject: str,
+    pub issuer: str,
+    pub serial_number: str,
+    pub validity_not_before: str,
+    pub validity_not_after: str,
+    pub subject_alt_names: Vec<str>,
+    pub key_size: Option<u64>,
+    pub signature_algorithm: str,
+    pub public_key_algorithm: str,
+}
+
+priv fn parse_cert_text(text: str) -> CertDetails {
+    let subject: str = line_after(text, "subject=") ?? "".clone()
+    let issuer: str = line_after(text, "issuer=") ?? "".clone()
+    let serial: str = line_after(text, "serial=") ?? "".clone()
+    let not_before: str = line_after(text, "notBefore=") ?? "".clone()
+    let not_after: str = line_after(text, "notAfter=") ?? "".clone()
+
+    // Subject alternative names live after the extension heading.
+    let sans: Vec<str> = []
+    let lines: Vec<str> = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line: str = lines[i].trim().clone()
+        if line.starts_with("X509v3 Subject Alternative Name") {
+            let j = i + 1
+            while j < lines.len() {
+                let nxt: str = lines[j].trim().clone()
+                if nxt.len() > 0 {
+                    for item in nxt.split(",") {
+                        let v: str = item.trim().clone()
+                        if v.len() > 0 {
+                            sans.push(v)
+                        }
+                    }
+                    break
+                }
+                j += 1
+            }
+            break
+        }
+        i += 1
+    }
+
+    let key_size: Option<u64> = .None
+    let sig_alg: str = "".clone()
+    let pk_alg: str = "".clone()
+    let seen_sig = false
+    i = 0
+    while i < lines.len() {
+        let line: str = lines[i].trim().clone()
+        if key_size is .None && line.starts_with("Public-Key:") {
+            let open: u64 = line.find("(") ?? std.u64.MAX
+            if open != std.u64.MAX {
+                let rest: str = line[open + 1..].clone()
+                let sp: u64 = rest.find(" ") ?? std.u64.MAX
+                if sp != std.u64.MAX {
+                    key_size = rcurl.common.parse_u64(rest[0..sp].clone())
+                }
+            }
+        }
+        if pk_alg.len() == 0 && line.starts_with("Public Key Algorithm:") {
+            pk_alg = line[21..].trim().clone()
+        }
+        if !seen_sig && line.starts_with("Signature Algorithm:") {
+            sig_alg = line[20..].trim().clone()
+            seen_sig = true
+        }
+        i += 1
+    }
+    CertDetails {
+        subject,
+        issuer,
+        serial_number: serial,
+        validity_not_before: not_before,
+        validity_not_after: not_after,
+        subject_alt_names: sans,
+        key_size,
+        signature_algorithm: sig_alg,
+        public_key_algorithm: pk_alg,
+    }
+}
+
+fn cert_info_text(c: CertDetails) -> str {
+    let s = "Certificate Information:\n".clone()
+    s.push("  Subject: ${c.subject}\n")
+    s.push("  Issuer: ${c.issuer}\n")
+    s.push("  Serial Number: ${c.serial_number}\n")
+    s.push("  Valid From: ${c.validity_not_before}\n")
+    s.push("  Valid To: ${c.validity_not_after}\n")
+    if c.subject_alt_names.len() > 0 {
+        s.push("  Subject Alternative Names:\n")
+        for san in c.subject_alt_names {
+            s.push("    - ${san}\n")
+        }
+    }
+    match c.key_size {
+        .Some(size) => s.push("  Public Key Size: ${size} bits\n"),
+        .None => (),
+    }
+    s.push("  Signature Algorithm: ${c.signature_algorithm}\n")
+    s.push("  Public Key Algorithm: ${c.public_key_algorithm}\n")
+    s
+}
+
+fn cert_info_json(host: str, c: CertDetails) -> str needs { std.sys.Clock } {
+    let nb = parse_cert_date(c.validity_not_before.clone())
+    let na = parse_cert_date(c.validity_not_after.clone())
+    let now_secs = std.sys.Clock.wall().ns / 1_000_000_000
+    let diff = cert_date_epoch(na) - now_secs
+    let days_left: i64 = diff / 86400
+    let status: str = if days_left < 0 { "EXPIRED".clone() } else if days_left < 30 { "EXPIRING_SOON".clone() } else { "OK".clone() }
+    let issuer_simple = simple_issuer(c.issuer.clone())
+    let nb_iso = cert_date_iso(nb)
+    let na_iso = cert_date_iso(na)
+    let o = "{\n".clone()
+    o.push("  \"host\": \"${rcurl.common.json_escape(host)}\",\n")
+    o.push("  \"issuer\": \"${rcurl.common.json_escape(issuer_simple)}\",\n")
+    o.push("  \"not_before\": \"${nb_iso}\",\n")
+    o.push("  \"not_after\": \"${na_iso}\",\n")
+    o.push("  \"days_left\": ${days_left},\n")
+    o.push("  \"status\": \"${status}\",\n")
+    o.push("  \"subject\": \"${rcurl.common.json_escape(c.subject)}\",\n")
+    o.push("  \"issuer_full\": \"${rcurl.common.json_escape(c.issuer)}\",\n")
+    o.push("  \"serial_number\": \"${rcurl.common.json_escape(c.serial_number)}\",\n")
+    o.push("  \"validity_not_before\": \"${rcurl.common.json_escape(c.validity_not_before)}\",\n")
+    o.push("  \"validity_not_after\": \"${rcurl.common.json_escape(c.validity_not_after)}\",\n")
+    o.push("  \"subject_alt_names\": [")
+    for i in 0..c.subject_alt_names.len() {
+        if i > 0 {
+            o.push(", ")
+        }
+        o.push(json_str(c.subject_alt_names[i]))
+    }
+    o.push("],\n")
+    match c.key_size {
+        .Some(size) => o.push("  \"key_size\": ${size},\n"),
+        .None => o.push("  \"key_size\": null,\n"),
+    }
+    o.push("  \"signature_algorithm\": \"${rcurl.common.json_escape(c.signature_algorithm)}\",\n")
+    o.push("  \"public_key_algorithm\": \"${rcurl.common.json_escape(c.public_key_algorithm)}\"\n")
+    o.push("}")
+    o
+}
+
+fn tls_info_json(version: str, cipher: str) -> str {
+    let o = "{\n".clone()
+    o.push("  \"tls_version\": \"${rcurl.common.json_escape(version)}\",\n")
+    o.push("  \"cipher_suite\": \"${rcurl.common.json_escape(cipher)}\",\n")
+    o.push("  \"peer_certificates\": []\n")
+    o.push("}")
+    o
+}
+
+priv fn port_of(url: str, default_port: u16) -> u16 {
+    let sep: u64 = url.find("://") ?? std.u64.MAX
+    if sep == std.u64.MAX {
+        return default_port
+    }
+    let rest: str = url[sep + 3..url.len()].clone()
+    let end: u64 = 0
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == '/' || b == '?' || b == '#' {
+            break
+        }
+        end += 1
+    }
+    let authority: str = rest[0..end].clone()
+    let at: u64 = authority.find("@") ?? std.u64.MAX
+    let hostport: str = if at != std.u64.MAX {
+        authority[at + 1..authority.len()].clone()
+    } else {
+        authority.clone()
+    }
+    if hostport.starts_with("[") {
+        let close: u64 = hostport.find("]") ?? std.u64.MAX
+        if close != std.u64.MAX && close + 1 < hostport.len() && hostport.byte(close + 1) == ':' {
+            let p: str = hostport[close + 2..hostport.len()].clone()
+            return (rcurl.common.parse_u64(p) ?? default_port.to_u64()).to_u16()
+        }
+        return default_port
+    }
+    let colon: u64 = hostport.find(":") ?? std.u64.MAX
+    if colon != std.u64.MAX {
+        let p: str = hostport[colon + 1..hostport.len()].clone()
+        return (rcurl.common.parse_u64(p) ?? default_port.to_u64()).to_u16()
+    }
+    default_port
+}
+
+/// Handles `--tls-info`, `--cert-info` and their JSON variants using the system OpenSSL.
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
+    let url: str = o.url ?? ""
+    let host = rcurl.httpcmd.host_of(url)
+    let port: u16 = port_of(url, 443)
+    let args: Vec<str> = rcurl.common.strs(["s_client", "-connect", "${host}:${port}", "-servername"])
+    args.push(host.clone())
+    args.push("-showcerts".clone())
+    match o.cert_path {
+        .Some(path) => {
+            args.push("-CAfile".clone())
+            args.push(path.clone())
+        }
+        .None => (),
+    }
+    let out: std.sys.Output = match rcurl.common.run_capture("openssl", args) {
+        .Ok(v) => v,
+        .Err(e) => {
+            rcurl.common.errln("Failed to get TLS info: $e")
+            return 1
+        }
+    }
+    let combined: str = "${out.stdout}\n${out.stderr}"
+    let version: str = match value_after_colon(combined.clone(), "Protocol") {
+        .Some(v) => v.trim().clone(),
+        .None => match line_after(combined.clone(), "New,") {
+            .Some(v) => {
+                let parts = v.split(",")
+                if parts.len() > 0 { parts[0].trim().clone() } else { "".clone() }
+            }
+            .None => "".clone(),
+        },
+    }
+    let cipher: str = "".clone()
+    for raw in combined.lines() {
+        let line: str = raw.trim().clone()
+        if line.starts_with("Cipher") && line.contains(":") {
+            let at: u64 = line.find(":") ?? std.u64.MAX
+            cipher = line[at + 1..].trim().clone()
+            break
+        }
+        let ci: u64 = line.find("Cipher is ") ?? std.u64.MAX
+        if ci != std.u64.MAX {
+            cipher = line[ci + 10..].trim().clone()
+            break
+        }
+    }
+
+    // Extract the first certificate from the handshake output.
+    let start_at: u64 = combined.find("-----BEGIN CERTIFICATE-----") ?? std.u64.MAX
+    let pem: Option<str> = .None
+    if start_at != std.u64.MAX {
+        let rest: str = combined[start_at..].clone()
+        let end_at: u64 = rest.find("-----END CERTIFICATE-----") ?? std.u64.MAX
+        if end_at != std.u64.MAX {
+            let end_pos = end_at + 25
+            let block: str = rest[0..end_pos].clone()
+            block.push("\n")
+            pem = .Some(block)
+        }
+    }
+
+    let cert: Option<CertDetails> = .None
+    match pem {
+        .Some(pem_text) => {
+            let tmp = std.path.join(rcurl.common.temp_dir(), "rcurl-cert-${std.sys.Process.pid()}.pem")
+            match (try std.sys.Fs.write(tmp.clone(), std.bytes.of_str(pem_text))) {
+                .Ok(_) => {
+                    let xargs: Vec<str> = rcurl.common.strs(["x509", "-in", tmp.clone(), "-noout", "-subject", "-issuer", "-serial", "-dates", "-nameopt", "RFC2253", "-ext", "subjectAltName", "-text"])
+                    match rcurl.common.run_capture("openssl", xargs) {
+                        .Ok(xout) => {
+                            cert = .Some(parse_cert_text(xout.stdout))
+                        }
+                        .Err(_) => (),
+                    }
+                    std.sys.Fs.remove(tmp) catch { _ => () }
+                }
+                .Err(_) => (),
+            }
+        }
+        .None => (),
+    }
+
+    let tls_text_requested = o.tls_info || o.tls_info_json
+    if o.tls_info_json {
+        rcurl.common.outln(tls_info_json(version.clone(), cipher.clone()))
+    } else if o.tls_info {
+        let s = "TLS Handshake Information:\n".clone()
+        s.push("  TLS Version: ${version}\n")
+        s.push("  Cipher Suite: ${cipher}\n")
+        s.push("  Number of Certificates: 0\n")
+        rcurl.common.out(s)
+    }
+    let cert_text_requested = o.cert_info || o.cert_info_json
+    if cert_text_requested {
+        match cert {
+            .Some(details) => {
+                if o.cert_info_json {
+                    rcurl.common.outln(cert_info_json(host.clone(), details))
+                } else {
+                    rcurl.common.out(cert_info_text(details))
+                }
+            }
+            .None => {
+                if o.cert_info_json {
+                    rcurl.common.outln("null")
+                } else {
+                    rcurl.common.outln("No certificate information available")
+                }
+            }
+        }
+    }
+    let _ = tls_text_requested
+    0
+}

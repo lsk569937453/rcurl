@@ -1,0 +1,133 @@
+namespace rcurl.telnetcmd
+
+/// Reads currently available bytes, processes telnet IAC negotiation and prints data.
+/// Returns false when the peer closed the connection.
+priv fn pump(fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Stdio } {
+    loop {
+        let avail = std.sys.Net.readable(fd) catch { _ => 0 }
+        if avail == 0 {
+            return true
+        }
+        let buf = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(fd, mut buf, if avail > 4096 { 4096 } else { avail }) catch { _ => return false }
+        if n == 0 {
+            return false
+        }
+        let data: [u8] = buf.view_of()
+        let out = std.bytes.Bytes.new()
+        let replies = std.bytes.Bytes.new()
+        let i: u64 = 0
+        while i < data.len() {
+            let b = data[i]
+            if b == 255 && i + 1 < data.len() {
+                let cmd = data[i + 1]
+                if cmd == 255 {
+                    out.push_byte(255)
+                    i += 2
+                    continue
+                }
+                if cmd == 251 || cmd == 252 || cmd == 253 || cmd == 254 {
+                    if i + 2 < data.len() {
+                        let opt = data[i + 2]
+                        if cmd == 251 {
+                            replies.push_byte(255)
+                            replies.push_byte(254)
+                            replies.push_byte(opt)
+                        } else if cmd == 253 {
+                            replies.push_byte(255)
+                            replies.push_byte(252)
+                            replies.push_byte(opt)
+                        }
+                        i += 3
+                        continue
+                    }
+                    break
+                }
+                if cmd == 250 {
+                    // skip subnegotiation up to IAC SE
+                    let j = i + 2
+                    while j + 1 < data.len() {
+                        if data[j] == 255 && data[j + 1] == 240 {
+                            j += 2
+                            break
+                        }
+                        j += 1
+                    }
+                    i = j
+                    continue
+                }
+                i += 2
+                continue
+            }
+            out.push_byte(b)
+            i += 1
+        }
+        if replies.len() > 0 {
+            std.sys.Net.send(fd, replies.view_of()) catch { _ => () }
+        }
+        if out.len() > 0 {
+            let text = std.text.from_utf8_lossy(out.view_of())
+            rcurl.common.out(text)
+        }
+    }
+}
+
+/// Connects to a telnet server, relaying server output and lines typed on standard input.
+pub fn run(host: str, port: u16) -> u8 needs { std.sys.Host } {
+    rcurl.common.outln("Connecting to ${host}:${port}...")
+    let fd = match rcurl.net.connect_host(host.clone(), port, 10_000) {
+        .Ok(v) => v,
+        .Err(message) => {
+            rcurl.common.errln("An error occurred:\n$message")
+            return 1
+        }
+    }
+    rcurl.common.outln("Connected. Escape character is '^]'.\n")
+    rcurl.common.outln("Type commands and press Enter.\n")
+
+    // Give the banner a brief moment to arrive.
+    let grace: u64 = 0
+    while grace < 25 {
+        if !pump(fd) {
+            std.sys.Net.close_quiet(move fd)
+            return 0
+        }
+        rcurl.net.sleep_ms(20)
+        grace += 1
+    }
+
+    let reader = rcurl.common.stdin_reader()
+    loop {
+        let line_opt = reader.read_line()
+        let line: str = match line_opt {
+            .Some(v) => v,
+            .None => break,
+        }
+        if line == "quit" || line == "exit" {
+            break
+        }
+        let payload = line.clone()
+        payload.push("\r\n")
+        match rcurl.net.send_all(fd, payload) {
+            .Ok(_) => (),
+            .Err(_) => break,
+        }
+        // Collect the server's response for a short idle window.
+        let quiet: u64 = 0
+        while quiet < 15 {
+            if !pump(fd) {
+                std.sys.Net.close_quiet(move fd)
+                return 0
+            }
+            let avail = std.sys.Net.readable(fd) catch { _ => 0 }
+            if avail > 0 {
+                quiet = 0
+            } else {
+                quiet += 1
+            }
+            rcurl.net.sleep_ms(20)
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    0
+}

@@ -4,6 +4,13 @@
 
 `rcurl` is a simple, powerful command-line tool for transferring data with URLs, inspired by cURL, and built in Rust.
 
+> **Blood rewrite (`blood-rewrite` branch).** This branch also contains a complete re-implementation of rcurl's logic in the [Blood language](https://github.com/anomalyco/blood) (v0.0.26), living beside the Rust sources. See [blood/README.md](blood/README.md) for the layout, build/test commands (`scripts/build-blood.ps1`), what was ported, and the small set of deliberate differences and limitations (e.g. HTTP/2 fallback, `curl`/`openssl` delegation for TLS-bypass/proxy/TLS-info, native FTP/telnet clients). Quick start:
+>
+> ```powershell
+> ./scripts/build-blood.ps1              # check + test + lint + build
+> ./blood/dist/rcurl.exe http://example.com
+> ```
+
 ## Features
 
 - Support for HTTP/1.1, HTTP/2, and HTTP/2 with prior knowledge

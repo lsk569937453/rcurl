@@ -1,0 +1,1147 @@
+namespace rcurl.gitstats
+
+pub struct DateParts {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+pub struct AuthorAcc {
+    pub name: str,
+    pub total_commit: i64,
+    pub total_added: i64,
+    pub total_deleted: i64,
+    pub first_day: i64,
+    pub last_day: i64,
+    pub first_str: str,
+    pub last_str: str,
+    pub active_days: i64,
+}
+
+pub struct AuthorOut {
+    pub name: str,
+    pub total_commit: i64,
+    pub total_added: i64,
+    pub total_deleted: i64,
+    pub first_commit: str,
+    pub last_commit: str,
+    pub age: i64,
+    pub active_days: i64,
+}
+
+pub struct Champion {
+    pub date: str,
+    pub author_name: str,
+    pub count_of_commit_of_author: i64,
+    pub total_commit_count: i64,
+    pub count_of_author: i64,
+    pub next_top_five: Vec<str>,
+}
+
+pub struct FileExt {
+    pub ext: str,
+    pub files: i64,
+    pub lines: i64,
+}
+
+pub struct DirSeries {
+    pub dir_name: str,
+    pub cumulative: Vec<i64>,
+}
+
+pub struct TagOut {
+    pub tag_name: str,
+    pub date: str,
+    pub commit_count: i64,
+    pub authors: Vec<(str, i64)>,
+}
+
+pub struct CommitRec {
+    pub hash: str,
+    pub author: str,
+    pub secs: i64,
+    pub added: i64,
+    pub deleted: i64,
+    pub mainline: bool,
+    pub files: Vec<(str, i64, i64)>,
+}
+
+pub struct GitStats {
+    pub project_name: str,
+    pub generate_time: str,
+    pub age: i64,
+    pub active_days: i64,
+    pub total_files: i64,
+    pub total_lines: i64,
+    pub total_added: i64,
+    pub total_deleted: i64,
+    pub total_commits: i64,
+    pub authors_count: i64,
+    pub first_commit_time: str,
+    pub last_commit_time: str,
+    pub recent_weeks: Vec<(i32, i64)>,
+    pub hours: Vec<(i32, i64)>,
+    pub day_of_week: Vec<(i32, i64)>,
+    pub month_of_year: Vec<(i32, i64)>,
+    pub year_and_month: Vec<(str, i64)>,
+    pub year_commit: Vec<(i32, i64)>,
+    pub total_authors: Vec<AuthorOut>,
+    pub author_of_month: Vec<Champion>,
+    pub author_of_year: Vec<Champion>,
+    pub file_total_files: i64,
+    pub file_total_lines: i64,
+    pub average_file_size: str,
+    pub extensions: Vec<FileExt>,
+    pub loc_total_lines: i64,
+    pub dates: Vec<str>,
+    pub total_cumulative: Vec<i64>,
+    pub dirs: Vec<DirSeries>,
+    pub total_tags: i64,
+    pub average_commit_per_tag: str,
+    pub tags: Vec<TagOut>,
+}
+
+priv fn p2u(n: u32) -> str {
+    if n < 10 {
+        "0${n}"
+    } else {
+        "${n}"
+    }
+}
+
+priv fn parts_of(dt: std.time.DateTime) -> DateParts {
+    DateParts {
+        year: dt.date.year,
+        month: dt.date.month.to_u32(),
+        day: dt.date.day.to_u32(),
+        hour: dt.time.hour.to_u32(),
+        minute: dt.time.minute.to_u32(),
+        second: dt.time.second.to_u32(),
+    }
+}
+
+priv fn local_dt(secs: i64) -> std.time.DateTime needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: secs * 1_000_000_000 }
+    std.time.local(ts) catch { _ => std.time.utc(ts) }
+}
+
+priv fn ymd(p: DateParts) -> str {
+    "${p.year}-${p2u(p.month)}-${p2u(p.day)}"
+}
+
+priv fn dt_string(dt: std.time.DateTime) -> str {
+    let p = parts_of(dt)
+    "${ymd(p)} ${p2u(p.hour)}:${p2u(p.minute)}:${p2u(p.second)}"
+}
+
+priv fn dt_string_ms(dt: std.time.DateTime) -> str {
+    "${dt_string(dt)}.000"
+}
+
+priv fn date_str_from_days(days: i64) -> str {
+    let d = std.time.civil_from_days(days)
+    let p = DateParts { year: d.year, month: d.month.to_u32(), day: d.day.to_u32(), hour: 0, minute: 0, second: 0 }
+    ymd(p)
+}
+
+priv fn iso_week(dt: std.time.DateTime) -> (i32, u32) {
+    let days = std.time.days_from_civil(dt.date)
+    let mon0: i64 = (((days % 7) + 7) % 7 + 3) % 7
+    let thursday: i64 = days - mon0 + 3
+    let iso_year = dt.date.year
+    let j1: i64 = days
+    let next_j1: i64 = days
+    match (try std.time.date(iso_year, 1, 1)) {
+        .Ok(d) => j1 = std.time.days_from_civil(d),
+        .Err(_) => (),
+    }
+    match (try std.time.date(iso_year + 1, 1, 1)) {
+        .Ok(d) => next_j1 = std.time.days_from_civil(d),
+        .Err(_) => (),
+    }
+    if thursday >= next_j1 {
+        iso_year += 1
+        j1 = next_j1
+    } else if thursday < j1 {
+        iso_year -= 1
+        match (try std.time.date(iso_year, 1, 1)) {
+            .Ok(d) => j1 = std.time.days_from_civil(d),
+            .Err(_) => (),
+        }
+    }
+    let week: i64 = (thursday - j1) / 7 + 1
+    let w: u32 = if week < 1 { 1 } else if week > 53 { 53 } else { week.to_u32() }
+    (iso_year, w)
+}
+
+priv fn git_do(args: Vec<str>) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    rcurl.common.run_capture("git", args)
+}
+
+priv fn contains_str(list: Vec<str>, value: str) -> bool {
+    for item in list {
+        if item == value {
+            return true
+        }
+    }
+    false
+}
+
+pub fn contains_str_list(list: [str], value: str) -> bool {
+    for item in list {
+        if item == value {
+            return true
+        }
+    }
+    false
+}
+
+priv fn add_str_i64(mut entries: Vec<(str, i64)>, key: str, delta: i64) {
+    for i in 0..entries.len() {
+        if entries[i].0 == key {
+            entries[i].1 += delta
+            return
+        }
+    }
+    entries.push((key.clone(), delta))
+}
+
+priv fn add_i32_i64(mut entries: Vec<(i32, i64)>, key: i32, delta: i64) {
+    for i in 0..entries.len() {
+        if entries[i].0 == key {
+            entries[i].1 += delta
+            return
+        }
+    }
+    entries.push((key, delta))
+}
+
+priv fn add_period(mut entries: Vec<(str, str, i64)>, period: str, author: str) {
+    for i in 0..entries.len() {
+        if entries[i].0 == period && entries[i].1 == author {
+            entries[i].2 += 1
+            return
+        }
+    }
+    entries.push((period.clone(), author.clone(), 1))
+}
+
+priv fn add_loc_day(mut entries: Vec<(str, i64, i64)>, day: str, daynum: i64, net: i64) {
+    for i in 0..entries.len() {
+        if entries[i].1 == daynum {
+            entries[i].2 += net
+            return
+        }
+    }
+    entries.push((day.clone(), daynum, net))
+}
+
+priv fn add_dir_day(mut entries: Vec<(str, i64, i64)>, dir: str, daynum: i64, delta: i64) {
+    for i in 0..entries.len() {
+        if entries[i].0 == dir && entries[i].1 == daynum {
+            entries[i].2 += delta
+            return
+        }
+    }
+    entries.push((dir.clone(), daynum, delta))
+}
+
+priv fn dirs_of(path: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == '/' {
+            let s: str = buf.to_str() ?? ""
+            parts.push(s)
+            buf.clear()
+        } else {
+            buf.push_byte(b)
+        }
+        i += 1
+    }
+    let out: Vec<str> = []
+    if parts.len() <= 1 {
+        return out
+    }
+    let prefix: str = parts[0].clone()
+    out.push(prefix.clone())
+    for k in 1..parts.len() - 1 {
+        let next: str = "${prefix}/${parts[k]}"
+        out.push(next.clone())
+        prefix = next
+    }
+    out
+}
+
+priv fn collect_commits(root: str) -> Result<Vec<CommitRec>, str> needs { std.sys.Host } {
+    let margs = rcurl.common.strs(["-C", root.clone(), "rev-list", "--first-parent", "HEAD"])
+    let mout = git_do(margs)?
+    if !rcurl.common.exit_ok(mout) {
+        return .Err("empty repository: no commits on HEAD")
+    }
+    let mainline_hashes: Vec<str> = []
+    for line in mout.stdout.lines() {
+        let t = line.trim().clone()
+        if t.len() > 0 {
+            mainline_hashes.push(t)
+        }
+    }
+    let largs = rcurl.common.strs(["-C", root.clone(), "log", "--format=%H%x09%ct%x09%an%x09%P", "HEAD"])
+    let lout = git_do(largs)?
+    if !rcurl.common.exit_ok(lout) {
+        return .Err("empty repository: no commits on HEAD")
+    }
+    let lines: Vec<str> = lout.stdout.lines()
+    let commits: Vec<CommitRec> = []
+    if lines.len() == 0 {
+        return .Err("empty repository: no commits on HEAD")
+    }
+    for rev in 0..lines.len() {
+        let raw = lines[lines.len() - 1 - rev].clone()
+        let line: str = raw.trim().clone()
+        if line.len() == 0 {
+            continue
+        }
+        let fields: Vec<str> = line.split("\t")
+        if fields.len() < 4 {
+            continue
+        }
+        let hash: str = fields[0].clone()
+        let secs: i64 = rcurl.common.parse_i64(fields[1]) ?? 0
+        let author: str = fields[2].clone()
+        let parents: str = fields[3].clone()
+        let ptoks = std.text.split_whitespace(parents)
+        let parent: str = if ptoks.len() > 0 { ptoks[0].clone() } else { "".clone() }
+        let dargs = rcurl.common.strs(["-C", root.clone(), "diff-tree", "--no-commit-id", "--numstat", "-r", "--no-renames"])
+        if parent.len() == 0 {
+            dargs.push("--root".clone())
+        } else {
+            dargs.push(parent)
+        }
+        dargs.push(hash.clone())
+        let dout = git_do(dargs)?
+        let files: Vec<(str, i64, i64)> = []
+        let added: i64 = 0
+        let deleted: i64 = 0
+        for dl in dout.stdout.lines() {
+            let t1: u64 = dl.find("\t") ?? std.u64.MAX
+            if t1 == std.u64.MAX {
+                continue
+            }
+            let rest: str = dl[t1 + 1..].clone()
+            let t2: u64 = rest.find("\t") ?? std.u64.MAX
+            if t2 == std.u64.MAX {
+                continue
+            }
+            let a: i64 = rcurl.common.parse_i64(dl[0..t1]) ?? 0
+            let d: i64 = rcurl.common.parse_i64(rest[0..t2]) ?? 0
+            let path: str = rest[t2 + 1..].clone()
+            added += a
+            deleted += d
+            files.push((path, a, d))
+        }
+        let is_mainline = contains_str(mainline_hashes, hash.clone())
+        commits.push(CommitRec { hash, author, secs, added, deleted, mainline: is_mainline, files })
+    }
+    .Ok(commits)
+}
+
+priv fn ext_of_path(path: str) -> str {
+    let name = rcurl.fsutil.base_name(path)
+    let dot: u64 = std.text.rfind(name, ".") ?? std.u64.MAX
+    if dot == std.u64.MAX || dot == 0 {
+        return "".clone()
+    }
+    let ext: str = name[dot + 1..].clone()
+    if ext.len() > 10 {
+        "".clone()
+    } else {
+        ext
+    }
+}
+
+priv fn add_ext(mut entries: Vec<FileExt>, ext: str, lines: i64) {
+    for i in 0..entries.len() {
+        if entries[i].ext == ext {
+            entries[i].files += 1
+            entries[i].lines += lines
+            return
+        }
+    }
+    entries.push(FileExt { ext: ext.clone(), files: 1, lines })
+}
+
+priv fn batch_line_counts(root: str, hashes: Vec<str>) -> Vec<u64> needs { std.sys.Host } {
+    let counts: Vec<u64> = []
+    if hashes.len() == 0 {
+        return counts
+    }
+    let pid = std.sys.Process.pid()
+    let tmp_name = "rcurl-git-blobs-${pid}.txt"
+    let tmp = std.path.join(rcurl.common.temp_dir(), tmp_name)
+    let content: str = ""
+    for h in hashes {
+        content.push(h.clone())
+        content.push("\n")
+    }
+    match (try std.sys.Fs.write(tmp.clone(), std.bytes.of_str(content))) {
+        .Ok(_) => (),
+        .Err(_) => return counts,
+    }
+    let script = "git -C \"".clone()
+    script.push(root.clone())
+    script.push("\" cat-file --batch < \"".clone())
+    script.push(tmp.clone())
+    script.push("\"".clone())
+    let cmd = std.sys.shell_command(script)
+    let bout = std.sys.run_bytes(cmd, 1024 * 1024 * 1024) catch { _ => {
+        std.sys.Fs.remove(tmp) catch { _ => () }
+        return counts
+    } }
+    std.sys.Fs.remove(tmp) catch { _ => () }
+    let data: [u8] = bout.stdout.view_of()
+    let pos: u64 = 0
+    while pos < data.len() {
+        let nl = pos
+        while nl < data.len() && data[nl] != '\n' {
+            nl += 1
+        }
+        if nl >= data.len() {
+            break
+        }
+        let header = std.text.from_utf8_lossy(data[pos..nl])
+        let toks = std.text.split_whitespace(header)
+        if toks.len() < 3 {
+            break
+        }
+        let size: u64 = rcurl.common.parse_u64(toks[2]) ?? 0
+        let start = nl + 1
+        let end: u64 = if start + size <= data.len() { start + size } else { data.len() }
+        let lc: u64 = 1
+        let k = start
+        while k < end {
+            if data[k] == '\n' {
+                lc += 1
+            }
+            k += 1
+        }
+        counts.push(lc)
+        pos = end + 1
+    }
+    counts
+}
+
+priv fn analyze_files(root: str) -> Result<(i64, str, Vec<FileExt>), str> needs { std.sys.Host } {
+    let args = rcurl.common.strs(["-C", root.clone(), "ls-tree", "-r", "-l", "HEAD"])
+    let out = git_do(args)?
+    if !rcurl.common.exit_ok(out) {
+        return .Err("failed to list HEAD tree")
+    }
+    let hashes: Vec<str> = []
+    let paths: Vec<str> = []
+    let total_size: u64 = 0
+    for line in out.stdout.lines() {
+        let tab: u64 = line.find("\t") ?? std.u64.MAX
+        if tab == std.u64.MAX {
+            continue
+        }
+        let meta: str = line[0..tab].clone()
+        let path: str = line[tab + 1..].clone()
+        let toks = std.text.split_whitespace(meta)
+        if toks.len() < 4 {
+            continue
+        }
+        if toks[1] != "blob" {
+            continue
+        }
+        let size: u64 = rcurl.common.parse_u64(toks[3]) ?? 0
+        total_size += size
+        hashes.push(toks[2].clone())
+        paths.push(path)
+    }
+    let lines_counts = batch_line_counts(root, hashes)
+    let exts: Vec<FileExt> = []
+    for i in 0..paths.len() {
+        let ext = ext_of_path(paths[i].clone())
+        let lines: i64 = if i < lines_counts.len() { lines_counts[i].to_i64() } else { 0 }
+        add_ext(mut exts, ext, lines)
+    }
+    exts.sort_by { a, b => b.files.cmp(a.files) }
+    let total_files = paths.len().to_i64()
+    let avg: str = if total_files > 0 {
+        std.text.fmt_f64_fixed(total_size.to_f64() / total_files.to_f64(), 2)
+    } else {
+        "0.00".clone()
+    }
+    return .Ok((total_files, avg, exts))
+}
+
+priv fn analyze_tags(root: str) -> Result<(Vec<TagOut>, i64, str), str> needs { std.sys.Host } {
+    let args = rcurl.common.strs(["-C", root.clone(), "for-each-ref", "--format=%(refname:short)\t%(creatordate:unix)", "refs/tags"])
+    let out = git_do(args)?
+    if !rcurl.common.exit_ok(out) {
+        return .Err("failed to list tags")
+    }
+    let raw_tags: Vec<(str, i64)> = []
+    for line in out.stdout.lines() {
+        let l: str = line.trim().clone()
+        if l.len() == 0 {
+            continue
+        }
+        let tab: u64 = l.find("\t") ?? std.u64.MAX
+        if tab == std.u64.MAX {
+            continue
+        }
+        let name: str = l[0..tab].clone()
+        let secs: i64 = rcurl.common.parse_i64(l[tab + 1..]) ?? 0
+        raw_tags.push((name, secs))
+    }
+    raw_tags.sort_by { a, b => a.1.cmp(b.1) }
+    let items: Vec<TagOut> = []
+    let total_commits: i64 = 0
+    for i in 0..raw_tags.len() {
+        let tname: str = raw_tags[i].0.clone()
+        let log_args = rcurl.common.strs(["-C", root.clone(), "log", "--format=%an"])
+        log_args.push(tname.clone())
+        if i > 0 {
+            let prev_arg = "^".clone()
+            prev_arg.push(raw_tags[i - 1].0.clone())
+            log_args.push(prev_arg)
+        }
+        let count: i64 = 0
+        let auth_counts: Vec<(str, i64)> = []
+        match git_do(log_args) {
+            .Ok(lout) => {
+                for line in lout.stdout.lines() {
+                    let a: str = line.trim().clone()
+                    if a.len() == 0 {
+                        continue
+                    }
+                    count += 1
+                    add_str_i64(mut auth_counts, a, 1)
+                }
+            }
+            .Err(_) => (),
+        }
+        auth_counts.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { b.0.cmp(a.0) } }
+        let dt = local_dt(raw_tags[i].1)
+        items.push(TagOut {
+            tag_name: tname,
+            date: dt_string_ms(dt),
+            commit_count: count,
+            authors: auth_counts,
+        })
+        total_commits += count
+    }
+    let total_tags: i64 = items.len().to_i64()
+    let average: str = if total_tags > 0 {
+        std.text.fmt_f64_fixed(total_commits.to_f64() / total_tags.to_f64(), 2)
+    } else {
+        "0.00".clone()
+    }
+    items.sort_by { a, b => b.date.cmp(a.date) }
+    .Ok((items, total_tags, average))
+}
+
+priv fn build_champions(entries: Vec<(str, str, i64)>) -> Vec<Champion> {
+    let periods: Vec<str> = []
+    for e in entries {
+        if !contains_str(periods, e.0) {
+            periods.push(e.0.clone())
+        }
+    }
+    let out: Vec<Champion> = []
+    for p in periods {
+        let pairs: Vec<(str, i64)> = []
+        let total: i64 = 0
+        for e in entries {
+            if e.0 == p {
+                pairs.push((e.1.clone(), e.2))
+                total += e.2
+            }
+        }
+        pairs.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { b.0.cmp(a.0) } }
+        let count_of_author: i64 = pairs.len().to_i64()
+        let author_name: str = ""
+        let top_count: i64 = 0
+        if pairs.len() > 0 {
+            author_name = pairs[0].0.clone()
+            top_count = pairs[0].1
+        }
+        let next5: Vec<str> = []
+        let limit: u64 = if pairs.len() > 6 { 6 } else { pairs.len() }
+        for i in 1..limit {
+            next5.push(pairs[i].0.clone())
+        }
+        out.push(Champion {
+            date: p.clone(),
+            author_name,
+            count_of_commit_of_author: top_count,
+            total_commit_count: total,
+            count_of_author,
+            next_top_five: next5,
+        })
+    }
+    out.sort_by { a, b => b.date.cmp(a.date) }
+    out
+}
+
+priv fn count_index_files(root: str) -> i64 needs { std.sys.Host } {
+    let args = rcurl.common.strs(["-C", root.clone(), "ls-files"])
+    match git_do(args) {
+        .Ok(out) => if rcurl.common.exit_ok(out) {
+            let n: i64 = 0
+            for line in out.stdout.lines() {
+                if line.trim().len() > 0 {
+                    n += 1
+                }
+            }
+            n
+        } else {
+            0
+        },
+        .Err(_) => 0,
+    }
+}
+
+priv fn analyze(root: str) -> Result<GitStats, str> needs { std.sys.Host } {
+    let commits = collect_commits(root)?
+    if commits.len() == 0 {
+        return .Err("empty repository: no commits on HEAD")
+    }
+    let now_secs = std.sys.Clock.wall().ns / 1_000_000_000
+    let now_dt = local_dt(now_secs)
+    let (now_iy, now_iw) = iso_week(now_dt)
+
+    let week_hist: Vec<i64> = Vec.filled(33, 0i64)
+    let hour_hist: Vec<i64> = Vec.filled(24, 0i64)
+    let dow_hist: Vec<i64> = Vec.filled(7, 0i64)
+    let month_hist: Vec<i64> = Vec.filled(12, 0i64)
+    let year_counts: Vec<(i32, i64)> = []
+    let ym_counts: Vec<(str, i64)> = []
+    let month_auth: Vec<(str, str, i64)> = []
+    let year_auth: Vec<(str, str, i64)> = []
+    let authors: Vec<AuthorAcc> = []
+    let loc_days: Vec<(str, i64, i64)> = []
+    let dir_days: Vec<(str, i64, i64)> = []
+    let total_added: i64 = 0
+    let total_deleted: i64 = 0
+    let total_lines: i64 = 0
+
+    let ci: u64 = 0
+    while ci < commits.len() {
+        let c = commits[ci]
+        let dt = local_dt(c.secs)
+        let p = parts_of(dt)
+        let day_str = ymd(p)
+        let day_num = std.time.days_from_civil(dt.date)
+        let ym = "${p.year}-${p2u(p.month)}"
+        let ystr = "${p.year}"
+        let (iy, iw) = iso_week(dt)
+        let wk: i64 = (now_iy.to_i64() * 52 + now_iw.to_i64()) - (iy.to_i64() * 52 + iw.to_i64())
+        if wk >= 0 && wk <= 32 {
+            week_hist[wk.to_u64()] += 1
+        }
+        hour_hist[p.hour.to_u64()] += 1
+        month_hist[(p.month - 1).to_u64()] += 1
+        let mon0: i64 = (((day_num % 7) + 7) % 7 + 3) % 7
+        dow_hist[mon0.to_u64()] += 1
+        add_i32_i64(mut year_counts, p.year, 1)
+        add_str_i64(mut ym_counts, ym.clone(), 1)
+        add_period(mut month_auth, ym, c.author.clone())
+        add_period(mut year_auth, ystr, c.author.clone())
+
+        // Author aggregates span every commit, not only the mainline.
+        let found_author = false
+        for ai in 0..authors.len() {
+            if authors[ai].name == c.author {
+                authors[ai].total_commit += 1
+                authors[ai].total_added += c.added
+                authors[ai].total_deleted += c.deleted
+                authors[ai].active_days += 1
+                if day_num < authors[ai].first_day {
+                    authors[ai].first_day = day_num
+                    authors[ai].first_str = day_str.clone()
+                }
+                if day_num > authors[ai].last_day {
+                    authors[ai].last_day = day_num
+                    authors[ai].last_str = day_str.clone()
+                }
+                found_author = true
+                break
+            }
+        }
+        if !found_author {
+            authors.push(AuthorAcc {
+                name: c.author.clone(),
+                total_commit: 1,
+                total_added: c.added,
+                total_deleted: c.deleted,
+                first_day: day_num,
+                last_day: day_num,
+                first_str: day_str.clone(),
+                last_str: day_str.clone(),
+                active_days: 1,
+            })
+        }
+
+        if c.mainline {
+            total_added += c.added
+            total_deleted += c.deleted
+            let net: i64 = c.added - c.deleted
+            total_lines += net
+            add_loc_day(mut loc_days, day_str, day_num, net)
+            for f in c.files {
+                let dirs = dirs_of(f.0)
+                for dir in dirs {
+                    add_dir_day(mut dir_days, dir, day_num, f.1 - f.2)
+                }
+            }
+        }
+        ci += 1
+    }
+
+    let total_authors_out: Vec<AuthorOut> = []
+    for a in authors {
+        total_authors_out.push(AuthorOut {
+            name: a.name.clone(),
+            total_commit: a.total_commit,
+            total_added: a.total_added,
+            total_deleted: a.total_deleted,
+            first_commit: a.first_str.clone(),
+            last_commit: a.last_str.clone(),
+            age: a.last_day - a.first_day,
+            active_days: a.active_days,
+        })
+    }
+    total_authors_out.sort_by { a, b => if a.total_commit != b.total_commit { b.total_commit.cmp(a.total_commit) } else { a.name.cmp(b.name) } }
+    let top_authors: Vec<AuthorOut> = []
+    let limit: u64 = if total_authors_out.len() > 20 { 20 } else { total_authors_out.len() }
+    for i in 0..limit {
+        let a = total_authors_out[i].clone()
+        top_authors.push(AuthorOut {
+            name: a.name.clone(),
+            total_commit: a.total_commit,
+            total_added: a.total_added,
+            total_deleted: a.total_deleted,
+            first_commit: a.first_commit.clone(),
+            last_commit: a.last_commit.clone(),
+            age: a.age,
+            active_days: a.active_days,
+        })
+    }
+    let authors_count: i64 = total_authors_out.len().to_i64()
+
+    // LOC series: zero-filled over [min-1, max+1].
+    let min_day: i64 = 0
+    let max_day: i64 = 0
+    let have_day = false
+    for e in loc_days {
+        if !have_day {
+            min_day = e.1
+            max_day = e.1
+            have_day = true
+        } else {
+            if e.1 < min_day {
+                min_day = e.1
+            }
+            if e.1 > max_day {
+                max_day = e.1
+            }
+        }
+    }
+    let start_d: i64 = min_day - 1
+    let end_d: i64 = max_day + 1
+    let dates: Vec<str> = []
+    let total_cumulative: Vec<i64> = []
+    let running: i64 = 0
+    let d = start_d
+    while d <= end_d {
+        let key: str = "${date_str_from_days(d)} 00:00:00"
+        for e in loc_days {
+            if e.1 == d {
+                running += e.2
+            }
+        }
+        dates.push(key)
+        total_cumulative.push(running)
+        d += 1
+    }
+
+    let dir_names: Vec<str> = []
+    for e in dir_days {
+        if !contains_str(dir_names, e.0) {
+            dir_names.push(e.0.clone())
+        }
+    }
+    dir_names.sort()
+    let dir_series: Vec<DirSeries> = []
+    for dn in dir_names {
+        let cum: Vec<i64> = []
+        let r2: i64 = 0
+        let dd = start_d
+        while dd <= end_d {
+            for e in dir_days {
+                if e.0 == dn && e.1 == dd {
+                    r2 += e.2
+                }
+            }
+            cum.push(r2)
+            dd += 1
+        }
+        dir_series.push(DirSeries { dir_name: dn.clone(), cumulative: cum })
+    }
+
+    let recent_weeks: Vec<(i32, i64)> = []
+    for i in 0..33 {
+        recent_weeks.push((i.to_i32(), week_hist[i]))
+    }
+    let hours: Vec<(i32, i64)> = []
+    for i in 0..24 {
+        hours.push((i.to_i32(), hour_hist[i]))
+    }
+    let dow: Vec<(i32, i64)> = []
+    for i in 0..7 {
+        dow.push(((i + 1).to_i32(), dow_hist[i]))
+    }
+    let months: Vec<(i32, i64)> = []
+    for i in 0..12 {
+        months.push(((i + 1).to_i32(), month_hist[i]))
+    }
+    year_counts.sort_by { a, b => a.0.cmp(b.0) }
+    ym_counts.sort_by { a, b => a.0.cmp(b.0) }
+
+    let author_of_month = build_champions(month_auth)
+    let author_of_year = build_champions(year_auth)
+
+    let file_info = analyze_files(root)?
+    let tag_info = analyze_tags(root)?
+    let fi_files = file_info.0
+    let fi_avg = file_info.1
+    let fi_exts = file_info.2
+    let ti_list = tag_info.0
+    let ti_total = tag_info.1
+    let ti_avg = tag_info.2
+
+    let project_name = rcurl.fsutil.base_name(root)
+    let name: str = if project_name.len() == 0 { "repository".clone() } else { project_name }
+    let first_dt = local_dt(commits[0].secs)
+    let last_dt = local_dt(commits[commits.len() - 1].secs)
+    let age: i64 = commits[commits.len() - 1].secs / 86400 - commits[0].secs / 86400 + 1
+
+    .Ok(GitStats {
+        project_name: name,
+        generate_time: dt_string(now_dt),
+        age,
+        active_days: age,
+        total_files: count_index_files(root),
+        total_lines,
+        total_added,
+        total_deleted,
+        total_commits: commits.len().to_i64(),
+        authors_count,
+        first_commit_time: dt_string(first_dt),
+        last_commit_time: dt_string(last_dt),
+        recent_weeks,
+        hours,
+        day_of_week: dow,
+        month_of_year: months,
+        year_and_month: ym_counts,
+        year_commit: year_counts,
+        total_authors: top_authors,
+        author_of_month,
+        author_of_year,
+        file_total_files: fi_files,
+        file_total_lines: 0,
+        average_file_size: fi_avg,
+        extensions: fi_exts,
+        loc_total_lines: total_lines,
+        dates,
+        total_cumulative,
+        dirs: dir_series,
+        total_tags: ti_total,
+        average_commit_per_tag: ti_avg,
+        tags: ti_list,
+    })
+}
+
+/// Collects the statistics for `target`, writes the HTML report and prints the summary.
+pub fn run(o: rcurl.cli.CliOptions, target: str) -> u8 needs { std.sys.Host } {
+    let start = std.time.Timer.start()
+    match (try std.sys.Fs.stat(target)) {
+        .Ok(_) => (),
+        .Err(_) => {
+            rcurl.common.errln("An error occurred:\ngit: path does not exist: $target")
+            return 1
+        }
+    }
+    let roots_out: std.sys.Output = match git_do(rcurl.common.strs(["-C", target.clone(), "rev-parse", "--show-toplevel"])) {
+        .Ok(out) => out,
+        .Err(e) => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let root: str = roots_out.stdout.trim().clone()
+    if !rcurl.common.exit_ok(roots_out) {
+        rcurl.common.errln("An error occurred:\nnot a git repository (or any of the parent directories): $target")
+        return 1
+    }
+    if root.len() == 0 {
+        match git_do(rcurl.common.strs(["-C", target.clone(), "rev-parse", "--absolute-git-dir"])) {
+            .Ok(out) => root = out.stdout.trim().clone(),
+            .Err(_) => (),
+        }
+    }
+    if root.len() == 0 {
+        rcurl.common.errln("An error occurred:\nnot a git repository (or any of the parent directories): $target")
+        return 1
+    }
+    let stats: GitStats = match analyze(root.clone()) {
+        .Ok(s) => s,
+        .Err(message) => {
+            rcurl.common.errln("An error occurred:\n$message")
+            return 1
+        }
+    }
+    let default_path: str = "./${stats.project_name}-git-statistics.html"
+    let output_path: str = match o.output {
+        .Some(p) => if p != "none" && p.len() > 0 { p.clone() } else { default_path },
+        .None => default_path,
+    }
+
+    let json_text: str = stats_json(stats)
+    json_text = json_text.replace("</script", "<\\/script")
+    let title: str = rcurl.common.html_escape(stats.project_name)
+    let html: str = rcurl.gittemplate.TEMPLATE.replace("__RCURL_TITLE__", title)
+    html = html.replace("__RCURL_DATA_JSON__", json_text)
+    match (try std.sys.Fs.write(output_path.clone(), std.bytes.of_str(html))) {
+        .Ok(_) => (),
+        .Err(e) => {
+            rcurl.common.errln("An error occurred:\n$e")
+            return 1
+        }
+    }
+    let elapsed = start.elapsed_ms()
+    rcurl.common.outln("Git statistics for: $root")
+    rcurl.common.outln(rcurl.common.repeat("-", 52))
+    rcurl.common.outln("Project:       ${stats.project_name}")
+    rcurl.common.outln("Commits:       ${stats.total_commits}")
+    rcurl.common.outln("Authors:       ${stats.authors_count}")
+    rcurl.common.outln("Tags:          ${stats.total_tags}")
+    rcurl.common.outln("Total lines:   ${stats.total_lines} (+${stats.total_added}/-${stats.total_deleted})")
+    rcurl.common.outln(rcurl.common.repeat("-", 52))
+    rcurl.common.outln("Report saved to: $output_path")
+    rcurl.common.outln("Time elapsed: ${rcurl.common.format_duration_ms(elapsed)}")
+    0
+}
+
+// ---------------------------------------------------------------------------
+// JSON serialization
+// ---------------------------------------------------------------------------
+
+priv fn jq(s: str) -> str {
+    let out = "\"".clone()
+    out.push(rcurl.common.json_escape(s))
+    out.push("\"")
+    out
+}
+
+priv fn j_i32_i64(items: Vec<(i32, i64)>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push("[${items[i].0},${items[i].1}]")
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_str_i64(items: Vec<(str, i64)>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push("[${jq(items[i].0)},${items[i].1}]")
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_authors(items: Vec<(str, i64)>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push("[${jq(items[i].0)},${items[i].1}]")
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_i64s(items: Vec<i64>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push("${items[i]}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_strs(items: Vec<str>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(jq(items[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_author_out(a: AuthorOut) -> str {
+    let o = "{".clone()
+    o.push("\"author_name\":${jq(a.name)},")
+    o.push("\"total_commit\":${a.total_commit},")
+    o.push("\"total_added\":${a.total_added},")
+    o.push("\"total_deleted\":${a.total_deleted},")
+    o.push("\"first_commit\":${jq(a.first_commit)},")
+    o.push("\"last_commit\":${jq(a.last_commit)},")
+    o.push("\"age\":${a.age},")
+    o.push("\"active_days\":${a.active_days}}")
+    o
+}
+
+priv fn j_champion(c: Champion) -> str {
+    let o = "{".clone()
+    o.push("\"date\":${jq(c.date)},")
+    o.push("\"author_name\":${jq(c.author_name)},")
+    o.push("\"count_of_commit_of_author\":${c.count_of_commit_of_author},")
+    o.push("\"total_commit_count\":${c.total_commit_count},")
+    o.push("\"count_of_author\":${c.count_of_author},")
+    o.push("\"next_top_five\":${j_strs(c.next_top_five)}}")
+    o
+}
+
+priv fn j_extension(e: FileExt) -> str {
+    let o = "\"extention_name\":${jq(e.ext)},\"files_count\":${e.files},\"lines_count\":${e.lines}"
+    "{$o}"
+}
+
+priv fn j_dir(d: DirSeries) -> str {
+    "{\"dir_name\":${jq(d.dir_name)},\"cumulative\":${j_i64s(d.cumulative)}}"
+}
+
+priv fn j_tag(t: TagOut) -> str {
+    "{\"tag_name\":${jq(t.tag_name)},\"date\":${jq(t.date)},\"commit_count\":${t.commit_count},\"authors\":${j_authors(t.authors)}}"
+}
+
+priv fn j_author_outs(items: Vec<AuthorOut>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(j_author_out(items[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_champions(items: Vec<Champion>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(j_champion(items[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_extensions(items: Vec<FileExt>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(j_extension(items[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_dirs(items: Vec<DirSeries>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(j_dir(items[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv fn j_tags(items: Vec<TagOut>) -> str {
+    let out = "[".clone()
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(j_tag(items[i]))
+    }
+    out.push("]")
+    out
+}
+
+pub fn stats_json(s: GitStats) -> str {
+    let out = "{\"git_base_info\":{".clone()
+    out.push("\"project_name\":${jq(s.project_name)},")
+    out.push("\"generate_time\":${jq(s.generate_time)},")
+    out.push("\"age\":${s.age},")
+    out.push("\"active_days\":${s.active_days},")
+    out.push("\"total_files\":${s.total_files},")
+    out.push("\"total_lines\":${s.total_lines},")
+    out.push("\"total_added\":${s.total_added},")
+    out.push("\"total_deleted\":${s.total_deleted},")
+    out.push("\"total_commits\":${s.total_commits},")
+    out.push("\"authors\":${s.authors_count},")
+    out.push("\"first_commit_time\":${jq(s.first_commit_time)},")
+    out.push("\"last_commit_time\":${jq(s.last_commit_time)}},\"commit_info\":{")
+    out.push("\"recent_weeks_commit\":${j_i32_i64(s.recent_weeks)},")
+    out.push("\"hours_commit\":${j_i32_i64(s.hours)},")
+    out.push("\"day_of_week_commit\":${j_i32_i64(s.day_of_week)},")
+    out.push("\"month_of_year_commit\":${j_i32_i64(s.month_of_year)},")
+    out.push("\"year_and_month_commit\":${j_str_i64(s.year_and_month)},")
+    out.push("\"year_commit\":${j_i32_i64(s.year_commit)}},\"author_statistic_info\":{")
+    out.push("\"total_authors\":${j_author_outs(s.total_authors)},")
+    out.push("\"author_of_month\":${j_champions(s.author_of_month)},")
+    out.push("\"author_of_year\":${j_champions(s.author_of_year)}},\"file_statistic_info\":{")
+    out.push("\"total_files_count\":${s.file_total_files},")
+    out.push("\"total_lines_count\":${s.file_total_lines},")
+    out.push("\"average_file_size\":${jq(s.average_file_size)},")
+    out.push("\"extensions\":${j_extensions(s.extensions)}},\"line_statistic_info\":{")
+    out.push("\"total_lines\":${s.loc_total_lines},")
+    out.push("\"dates\":${j_strs(s.dates)},")
+    out.push("\"total_cumulative\":${j_i64s(s.total_cumulative)},")
+    out.push("\"dirs\":${j_dirs(s.dirs)}},\"tag_statistic_info\":{")
+    out.push("\"total_tags\":${s.total_tags},")
+    out.push("\"average_commit_per_tag\":${jq(s.average_commit_per_tag)},")
+    out.push("\"list\":${j_tags(s.tags)}}}")
+    out
+}

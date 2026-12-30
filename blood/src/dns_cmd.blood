@@ -1,0 +1,38 @@
+namespace rcurl.dnscmd
+
+/// Runs the `ns` lookup command and prints a dig-like answer.
+pub fn run(domain: str) -> u8 needs { std.sys.Host } {
+    let start = std.time.Timer.start()
+    let results: Vec<str> = std.sys.Dns.resolve(domain) catch { e => {
+        rcurl.common.errln("An error occurred:\n$e")
+        return 1
+    } }
+    let elapsed = start.elapsed_ms()
+
+    let answers: Vec<str> = []
+    for addr in results {
+        if !addr.contains(":") {
+            answers.push(addr.clone())
+        }
+    }
+
+    let id: u64 = (std.sys.Clock.wall().ns.to_u64() % 65535)
+    let text = "; <<>> Rust DiG (hickory-resolver 0.26.1) <<>> $domain\n"
+    text.push(";; global options: +cmd\n")
+    text.push(";; Got answer:\n")
+    text.push(";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: ${id}\n")
+    text.push(";; flags: qr rd ra; QUERY: 1, ANSWER: ${answers.len()}, AUTHORITY: 0, ADDITIONAL: 1\n")
+    text.push("\n;; QUESTION SECTION:\n")
+    text.push(";${domain} \t\tIN\tA\n")
+    text.push("\n;; ANSWER SECTION:\n")
+    for ip in answers {
+        text.push("${domain} \t600\tIN\tA\t${ip}\n")
+    }
+    text.push("\n;; Query time: ${elapsed} msec\n")
+    let when = rcurl.common.local_time_line()
+    text.push(";; WHEN: ${when}\n")
+    let size: u64 = 32 + answers.len() * 16
+    text.push(";; MSG SIZE  rcvd: ${size}\n")
+    rcurl.common.out(text)
+    0
+}

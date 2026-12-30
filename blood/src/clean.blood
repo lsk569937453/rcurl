@@ -1,0 +1,148 @@
+namespace rcurl.cleancmd
+
+priv fn scan_dir(dir: str, depth: u64, mut dirs: Vec<str>, mut protected: Vec<str>) needs { std.sys.Fs } {
+    let children: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { _ => return }
+    for e in children {
+        if !(e.kind is .Dir) {
+            continue
+        }
+        let name: str = e.name.clone()
+        let child = std.path.join(dir, name.clone())
+        if name == ".git" || name == ".hg" || name == ".svn" {
+            continue
+        }
+        if depth > 0 && std.text.eq_ignore_ascii_case(name, "rcurl") {
+            protected.push(child)
+            continue
+        }
+        if rcurl.fsutil.is_clean_name(name) {
+            dirs.push(child)
+            continue
+        }
+        scan_dir(child, depth + 1, mut dirs, mut protected)
+    }
+}
+
+/// Finds build artifact directories under `target` and any protected nested checkouts.
+pub fn find_clean_dirs(target: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    let protected: Vec<str> = []
+    let st = match (try std.sys.Fs.stat(target)) {
+        .Ok(s) => s,
+        .Err(_) => return (dirs, protected),
+    }
+    if st.kind is .Dir && rcurl.fsutil.is_clean_name(rcurl.fsutil.base_name(target)) {
+        dirs.push(target.clone())
+        return (dirs, protected)
+    }
+    if st.kind is .Dir {
+        scan_dir(target, 0, mut dirs, mut protected)
+    }
+    (dirs, protected)
+}
+
+priv fn plural_directory(count: u64) -> str {
+    if count == 1 { "directory".clone() } else { "directories".clone() }
+}
+
+priv fn protected_list(target: str, protected: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for p in protected {
+        parts.push(rcurl.fsutil.relative_to(target, p))
+    }
+    rcurl.common.join(parts, ", ")
+}
+
+priv fn is_affirmative(answer: str) -> bool {
+    let t = rcurl.common.lower(answer.trim().clone())
+    t == "y" || t == "yes"
+}
+
+/// Removes regenerable build directories below `target`.
+pub fn run(target: str, yes: bool) -> u8 needs { std.sys.Host } {
+    let start = std.time.Timer.start()
+    match (try std.sys.Fs.stat(target)) {
+        .Ok(_) => (),
+        .Err(_) => {
+            rcurl.common.errln("An error occurred:\nclean: path does not exist: $target")
+            return 1
+        }
+    }
+    let found = find_clean_dirs(target)
+    let dirs = found.0
+    let protected = found.1
+
+    if dirs.len() == 0 {
+        rcurl.common.outln("No build artifacts found under: $target")
+        if protected.len() > 0 {
+            let pl = protected_list(target.clone(), protected.clone())
+            rcurl.common.outln("Skipped ${protected.len()} protected ${plural_directory(protected.len())}: $pl")
+        }
+        return 0
+    }
+
+    let sized: Vec<(str, u64)> = []
+    for d in dirs {
+        sized.push((d.clone(), rcurl.fsutil.dir_size(d)))
+    }
+    sized.sort_by { a, b => b.1.cmp(a.1) }
+    let total_size: u64 = 0
+    for pair in sized {
+        total_size += pair.1
+    }
+
+    rcurl.common.outln("Clean build artifacts for: $target")
+    rcurl.common.outln(rcurl.common.repeat("-", 76))
+    for pair in sized {
+        let size_col = rcurl.common.pad_left(rcurl.common.format_bytes(pair.1), 12)
+        let shown = rcurl.fsutil.relative_to(target.clone(), pair.0)
+        rcurl.common.outln("$size_col   $shown")
+    }
+    rcurl.common.outln(rcurl.common.repeat("-", 76))
+    rcurl.common.outln("Found ${sized.len()} directories, ${rcurl.common.format_bytes(total_size)} total.")
+    if protected.len() > 0 {
+        let pl = protected_list(target.clone(), protected.clone())
+        rcurl.common.outln("Skipped ${protected.len()} protected ${plural_directory(protected.len())}: $pl. Delete them explicitly if needed.")
+    }
+
+    if !yes {
+        rcurl.common.out("Delete them? [y/N] ")
+        let reader = rcurl.common.stdin_reader()
+        let answer = reader.read_line()
+        let affirmed = match answer {
+            .Some(text) => is_affirmative(text),
+            .None => false,
+        }
+        if !affirmed {
+            rcurl.common.outln("Cancelled.")
+            return 0
+        }
+    }
+
+    let deleted: u64 = 0
+    let freed: u64 = 0
+    let failed: Vec<(str, str)> = []
+    for pair in sized {
+        match (try std.sys.Fs.remove_tree(pair.0.clone())) {
+            .Ok(_) => {
+                deleted += 1
+                freed += pair.1
+            }
+            .Err(e) => failed.push((pair.0.clone(), "$e")),
+        }
+    }
+
+    if failed.len() > 0 {
+        rcurl.common.outln("")
+        rcurl.common.outln("Failed to delete ${failed.len()} directories:")
+        for item in failed {
+            rcurl.common.outln("  ${item.0} (${item.1})")
+        }
+    }
+
+    rcurl.common.outln("")
+    rcurl.common.outln("Deleted $deleted/${sized.len()} directories, freed ${rcurl.common.format_bytes(freed)}.")
+    let elapsed = start.elapsed_ms()
+    rcurl.common.outln("Time elapsed: ${rcurl.common.format_duration_ms(elapsed)}")
+    0
+}

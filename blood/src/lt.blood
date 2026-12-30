@@ -1,0 +1,322 @@
+namespace rcurl.ltcmd
+
+@derive(Copy, std.Show)
+pub struct ResponseStat {
+    pub time_ns: u64,
+    pub status: u16,
+    pub content_length: u64,
+}
+
+pub struct ErrorStat {
+    pub message: str,
+    pub count: u64,
+}
+
+pub struct WorkerBatch {
+    pub responses: Vec<ResponseStat>,
+    pub errors: Vec<ErrorStat>,
+}
+
+priv fn add_error(mut errors: Vec<ErrorStat>, message: str) {
+    for i in 0..errors.len() {
+        if errors[i].message == message {
+            errors[i].count += 1
+            return
+        }
+    }
+    errors.push(ErrorStat { message: message.clone(), count: 1 })
+}
+
+priv fn send_once(template: http.ClientRequest) -> Result<ResponseStat, str> needs { http.Client, std.sys.Clock } {
+    let req = template.clone()
+    let timer = std.time.Timer.start()
+    let result: Result<http.ClientResponse, str> = try {
+        .Ok(http.Client.execute(req)?)
+    } catch {
+        e => .Err("$e"),
+    }
+    let elapsed_ns: u64 = timer.elapsed_ns()
+    match result {
+        .Ok(resp) => {
+            let content_length: u64 = match resp.header("content-length") {
+                .Some(text) => rcurl.common.parse_u64(text) ?? 0,
+                .None => 0,
+            }
+            .Ok(ResponseStat {
+                time_ns: elapsed_ns,
+                status: resp.status,
+                content_length,
+            })
+        }
+        .Err(message) => {
+            let msg: str = if message.contains("timed out") {
+                "Request timeout".clone()
+            } else {
+                message
+            }
+            .Err(msg)
+        }
+    }
+}
+
+priv fn worker_requests(template: http.ClientRequest, count: u64) -> WorkerBatch needs { http.Client, std.sys.Clock } {
+    let responses: Vec<ResponseStat> = []
+    let errors: Vec<ErrorStat> = []
+    let i: u64 = 0
+    while i < count {
+        match send_once(template) {
+            .Ok(stat) => responses.push(stat),
+            .Err(message) => add_error(mut errors, message),
+        }
+        i += 1
+    }
+    WorkerBatch { responses, errors }
+}
+
+priv fn worker_duration(template: http.ClientRequest, deadline_ns: u64) -> WorkerBatch needs { http.Client, std.sys.Clock } {
+    let responses: Vec<ResponseStat> = []
+    let errors: Vec<ErrorStat> = []
+    while std.sys.Clock.now() < deadline_ns {
+        match send_once(template) {
+            .Ok(stat) => responses.push(stat),
+            .Err(message) => add_error(mut errors, message),
+        }
+    }
+    WorkerBatch { responses, errors }
+}
+
+priv fn format_latency_ns(ns: u64) -> str {
+    if ns >= 1_000_000_000 {
+        "${std.text.fmt_f64_fixed(ns.to_f64() / 1_000_000_000.0, 2)} s"
+    } else if ns >= 1_000_000 {
+        "${std.text.fmt_f64_fixed(ns.to_f64() / 1_000_000.0, 2)} ms"
+    } else if ns >= 1000 {
+        "${std.text.fmt_f64_fixed(ns.to_f64() / 1000.0, 2)} µs"
+    } else {
+        "${ns} ns"
+    }
+}
+
+priv fn status_description(code: u16) -> str {
+    match code {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Unknown",
+    }
+}
+
+pub fn quantile(sorted: [u64], p: u64) -> u64 {
+    let n = sorted.len()
+    if n == 0 {
+        return 0
+    }
+    let rank = (p * n + 99) / 100
+    let idx: u64 = if rank == 0 { 0 } else { rank - 1 }
+    if idx >= n {
+        sorted[n - 1]
+    } else {
+        sorted[idx]
+    }
+}
+
+priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, errors: Vec<ErrorStat>, total_bytes: u64) needs { std.sys.Stdio } {
+    if responses.len() == 0 {
+        rcurl.common.outln("No responses were recorded.")
+        if errors.len() > 0 {
+            rcurl.common.outln("")
+            rcurl.common.outln("Errors:")
+            for err in errors {
+                rcurl.common.outln("  [${err.count}] ${err.message}")
+            }
+        }
+        return
+    }
+
+    let latencies: Vec<u64> = []
+    let status_codes: Vec<(u16, u64)> = []
+    let sum: u64 = 0
+    for resp in responses {
+        latencies.push(resp.time_ns)
+        sum += resp.time_ns
+        let found = false
+        for i in 0..status_codes.len() {
+            if status_codes[i].0 == resp.status {
+                status_codes[i].1 += 1
+                found = true
+                break
+            }
+        }
+        if !found {
+            status_codes.push((resp.status, 1))
+        }
+    }
+    latencies.sort()
+    status_codes.sort_by { a, b => a.0.cmp(b.0) }
+
+    let n: u64 = latencies.len()
+    let duration_secs: f64 = duration_ns.to_f64() / 1_000_000_000.0
+    let total_requests: u64 = n
+    let min = latencies[0]
+    let max = latencies[n - 1]
+    let mean = sum / n
+
+    rcurl.common.outln("")
+    rcurl.common.outln("=== Load Test Results ===")
+    rcurl.common.outln("URL: $url")
+    rcurl.common.outln("Duration: ${std.text.fmt_f64_fixed(duration_secs, 2)}s")
+    rcurl.common.outln("Total Requests: ${total_requests}")
+    let rps: f64 = if duration_secs > 0.0 { total_requests.to_f64() / duration_secs } else { 0.0 }
+    rcurl.common.outln("Requests/sec: ${std.text.fmt_f64_fixed(rps, 2)}")
+    rcurl.common.outln("Transfer: ${std.text.fmt_f64_fixed(total_bytes.to_f64() / 1048576.0, 2)} MB")
+    rcurl.common.outln("")
+    rcurl.common.outln("Latency:")
+    rcurl.common.outln("  Average: ${format_latency_ns(mean)}")
+    rcurl.common.outln("  Min:     ${format_latency_ns(min)}")
+    rcurl.common.outln("  Max:     ${format_latency_ns(max)}")
+    rcurl.common.outln("  P50:     ${format_latency_ns(quantile(latencies, 50))}")
+    rcurl.common.outln("  P90:     ${format_latency_ns(quantile(latencies, 90))}")
+    rcurl.common.outln("  P95:     ${format_latency_ns(quantile(latencies, 95))}")
+    rcurl.common.outln("  P99:     ${format_latency_ns(quantile(latencies, 99))}")
+
+    rcurl.common.outln("")
+    rcurl.common.outln("Status Codes:")
+    for pair in status_codes {
+        let percent: f64 = pair.1.to_f64() * 100.0 / total_requests.to_f64()
+        rcurl.common.outln("  ${pair.0} ${status_description(pair.0)} - ${pair.1} (${std.text.fmt_f64_fixed(percent, 1)}%)")
+    }
+
+    if errors.len() > 0 {
+        rcurl.common.outln("")
+        rcurl.common.outln("Errors:")
+        for err in errors {
+            rcurl.common.outln("  [${err.count}] ${err.message}")
+        }
+    }
+}
+
+/// Runs an HTTP load test and prints latency, status and error statistics.
+pub fn run(
+    o: rcurl.cli.CliOptions,
+    url: str,
+    concurrency: u16,
+    duration_ms: Option<u64>,
+    requests: u64,
+    headers: Vec<(str, str)>,
+    body: Option<str>,
+    timeout_ms: u64,
+) -> u8 needs { std.sys.Host, http.Client, std.tasks.Tasks } {
+    let _ = o
+    let body_bytes: Option<Vec<u8>> = match body {
+        .None => .None,
+        .Some(b) => if b.starts_with("@") {
+            let path: str = b[1..].clone()
+            match (try std.sys.Fs.read(path)) {
+                .Ok(bytes) => .Some(bytes),
+                .Err(e) => {
+                    rcurl.common.errln("An error occurred:\n$e")
+                    return 1
+                }
+            }
+        } else {
+            .Some(std.bytes.of_str(b))
+        },
+    }
+
+    let method: http.Method = if body_bytes is .Some(_) { http.Method.Post } else { http.Method.Get }
+    let timeout = http.ClientTimeout {
+        connect_ms: timeout_ms,
+        headers_ms: timeout_ms,
+        total_ms: timeout_ms,
+        idle_ms: timeout_ms,
+    }
+    let template = http.ClientRequest.new(method, url.clone()).with_timeout(timeout)
+    if body_bytes is .Some(_) {
+        template = try { template.with_header("Content-Type", "application/x-www-form-urlencoded")? } catch { _ => {
+            rcurl.common.errln("An error occurred:\ninvalid Content-Type header")
+            return 1
+        } }
+    }
+    for pair in headers {
+        template = try { template.with_header(pair.0, pair.1)? } catch { _ => {
+            rcurl.common.errln("An error occurred:\nheader error: invalid header")
+            return 1
+        } }
+    }
+    if body_bytes is .Some(_) {
+        let bytes: Vec<u8> = body_bytes.clone() ?? Vec.new<u8>()
+        template = template.with_bytes_body(bytes)
+    }
+
+    let conc: u64 = concurrency.to_u64()
+    let start = std.time.Timer.start()
+
+    let batches: Vec<WorkerBatch> = []
+    if duration_ms is .Some(ms) {
+        let deadline: u64 = std.sys.Clock.now() + ms * 1_000_000
+        scope {
+            let tasks: Vec<std.tasks.Task<WorkerBatch, std.tasks.NoError>> = Vec.with_capacity(conc)
+            for _ in 0..conc {
+                tasks.push_linear(fork { worker_duration(template, deadline) })
+            }
+            for t in move tasks {
+                batches.push(std.tasks.Task.join_ok(move t))
+            }
+
+        }
+    } else {
+        let per_worker: u64 = if conc == 0 {
+            0
+        } else {
+            requests / conc + if requests % conc > 0 { 1 } else { 0 }
+        }
+        scope {
+            let tasks: Vec<std.tasks.Task<WorkerBatch, std.tasks.NoError>> = Vec.with_capacity(conc)
+            for _ in 0..conc {
+                tasks.push_linear(fork { worker_requests(template, per_worker) })
+            }
+            for t in move tasks {
+                batches.push(std.tasks.Task.join_ok(move t))
+            }
+
+        }
+    }
+    let duration_ns: u64 = start.elapsed_ns()
+
+    let responses: Vec<ResponseStat> = []
+    let errors: Vec<ErrorStat> = []
+    let total_bytes: u64 = 0
+    for batch in batches {
+        for r in batch.responses {
+            total_bytes += r.content_length
+            responses.push(r)
+        }
+        for e in batch.errors {
+            add_error(mut errors, e.message)
+            // add_error counts one occurrence; merge the worker's remaining count.
+            if e.count > 1 {
+                for i in 0..errors.len() {
+                    if errors[i].message == e.message {
+                        errors[i].count += e.count - 1
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    print_results(url, duration_ns, responses, errors, total_bytes)
+    0
+}

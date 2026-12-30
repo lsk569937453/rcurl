@@ -1,0 +1,28 @@
+Workspace {
+    members: [
+        "blood"
+        "vendor/http"
+        "vendor/html"
+        "vendor/schedule"
+        "vendor/tls"
+        "vendor/tls/io"
+        "vendor/git"
+        "vendor/git/config"
+        "vendor/diff"
+        "vendor/walk"
+        "vendor/tui"
+        "vendor/terminal"
+        "vendor/ui/tokens"
+        "vendor/ui/doc"
+        "vendor/fuzzy"
+        "vendor/ansi"
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["git", "diff"], allow_ffi: true }
+        Grant { via: ["git", "walk"], caps: [.Env, .Fs], allow_ffi: true }
+        Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }
+    ]
+}
