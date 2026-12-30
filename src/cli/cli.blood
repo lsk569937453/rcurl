@@ -59,6 +59,8 @@ pub struct CliOptions {
     pub cert_info: bool = false
     pub tls_info_json: bool = false
     pub cert_info_json: bool = false
+    pub log: bool = false
+    pub log_file: Option<str> = .None
     pub quick: Option<QuickCommand> = .None
     pub show_help: bool = false
     pub show_version: bool = false
@@ -107,6 +109,7 @@ Options:
       --cert-info                  Show TLS certificate information
       --tls-info-json              Show TLS handshake information in JSON format
       --cert-info-json             Show TLS certificate information in JSON format
+  -L, --log                        Write debug logs to the ./logs directory
       --help                       Print help
   -V, --version                    Print version
 
@@ -365,6 +368,7 @@ priv fn parse_long(mut o: CliOptions, args: [str], i: u64) -> u64 fails { CliErr
         "--cert-info" => { o.cert_info = true; i + 1 }
         "--tls-info-json" => { o.tls_info_json = true; i + 1 }
         "--cert-info-json" => { o.cert_info_json = true; i + 1 }
+        "--log" => { o.log = true; i + 1 }
         "--help" => { o.show_help = true; i + 1 }
         "--version" => { o.show_version = true; i + 1 }
         _ => fail CliError { message: "unexpected argument '$name' found" }
@@ -398,6 +402,11 @@ priv fn parse_short(mut o: CliOptions, args: [str], i: u64) -> u64 fails { CliEr
         }
         if c == 'V' {
             o.show_version = true
+            j += 1
+            continue
+        }
+        if c == 'L' {
+            o.log = true
             j += 1
             continue
         }
@@ -496,6 +505,14 @@ priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> C
                 i += 1
                 continue
             }
+            if name == "--log" {
+                if inline is .Some(v) {
+                    fail CliError { message: "unexpected value '$v' for '--log' found; no more were expected" }
+                }
+                o.log = true
+                i += 1
+                continue
+            }
             if name == "--kill" && (kind == "port" || kind == "l") {
                 if inline is .Some(v) {
                     fail CliError { message: "unexpected value '$v' for '--kill' found; no more were expected" }
@@ -575,6 +592,11 @@ priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> C
             let c: u8 = tok.byte(j)
             if c == 'h' {
                 o.show_help = true
+                j += 1
+                continue
+            }
+            if c == 'L' {
+                o.log = true
                 j += 1
                 continue
             }

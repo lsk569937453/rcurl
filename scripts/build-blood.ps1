@@ -1,4 +1,4 @@
-# Builds, tests and lints the Blood rewrite of rcurl.
+# Builds, tests and lints rcurl (Blood implementation).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = 'D:\sdk'
@@ -13,12 +13,12 @@ Push-Location $root
 try {
     & $bloodExe check
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $bloodExe test blood
+    & $bloodExe test .
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $bloodExe lint blood
+    & $bloodExe lint .
     # Lint exits non-zero while style warnings remain; the build below is the gate.
     Write-Output "blood lint finished with exit code $LASTEXITCODE (style warnings are reported above)"
-    $dist = Join-Path $root 'blood\dist'
+    $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force $dist | Out-Null
     & $bloodExe build rcurl.main -o (Join-Path $dist 'rcurl.exe')
     exit $LASTEXITCODE

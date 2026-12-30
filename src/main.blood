@@ -1,0 +1,57 @@
+namespace rcurl
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        std.os.Libc,
+        std.os.ExitCleanup,
+        terminal.HostSys,
+        terminal.TermWakeCtlSys,
+        http.DnsLookup,
+        tls.Unaudited,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+    } {
+        let args = std.os.args()
+        let parsed = rcurl.cli.parse(args) catch { e => {
+            rcurl.common.errln("error: ${e.message}")
+            return 2
+        } }
+        if parsed.log {
+            parsed.log_file = rcurl.log.init_file()
+            rcurl.log.debug(parsed.log_file, "log enabled")
+            let raw: Vec<str> = []
+            for a in args {
+                raw.push(a.clone())
+            }
+            rcurl.log.debug_kv(parsed.log_file, "argv", rcurl.common.join(raw, " "))
+        }
+        if parsed.show_help {
+            rcurl.log.debug(parsed.log_file, "showing help")
+            rcurl.common.out(rcurl.cli.HELP)
+            return 0
+        }
+        if parsed.show_version {
+            rcurl.log.debug(parsed.log_file, "showing version")
+            rcurl.common.out("rcurl ${rcurl.cli.VERSION}\n")
+            return 0
+        }
+        if parsed.url is .None && parsed.quick is .None {
+            rcurl.log.debug(parsed.log_file, "entering interactive mode")
+            return rcurl.interactive.run(parsed)
+        }
+        let command = rcurl.history.command_from_cli(parsed)
+        rcurl.log.debug_kv(parsed.log_file, "command", command.clone())
+        match rcurl.history.save_request(command) {
+            .Ok(_) => rcurl.log.debug(parsed.log_file, "history saved"),
+            .Err(message) => {
+                rcurl.log.debug_kv(parsed.log_file, "history_save_error", message.clone())
+                rcurl.common.errln("Warning: Failed to save request history: $message")
+            },
+        }
+        rcurl.log.debug(parsed.log_file, "dispatching command")
+        let code = rcurl.dispatch.run(parsed)
+        rcurl.log.debug_kv(parsed.log_file, "exit_code", "$code")
+        code
+    }
+}

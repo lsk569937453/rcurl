@@ -1,6 +1,6 @@
 Workspace {
     members: [
-        "blood"
+        "."
         "vendor/http"
         "vendor/html"
         "vendor/schedule"

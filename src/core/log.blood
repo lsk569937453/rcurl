@@ -1,0 +1,130 @@
+namespace rcurl.log
+
+/// The default directory where debug logs are written.
+pub fn default_dir() -> str {
+    "logs"
+}
+
+priv fn month_number(m: std.time.Month) -> u64 {
+    let s = std.time.month_short(m)
+    if s == "Jan" { return 1 }
+    if s == "Feb" { return 2 }
+    if s == "Mar" { return 3 }
+    if s == "Apr" { return 4 }
+    if s == "May" { return 5 }
+    if s == "Jun" { return 6 }
+    if s == "Jul" { return 7 }
+    if s == "Aug" { return 8 }
+    if s == "Sep" { return 9 }
+    if s == "Oct" { return 10 }
+    if s == "Nov" { return 11 }
+    12
+}
+
+priv fn pad_zero(n: u64, width: u64) -> str {
+    let s = "${n}"
+    let c = std.text.char_count(s)
+    if c >= width {
+        return s
+    }
+    let r: str = ""
+    let i: u64 = c
+    while i < width {
+        r.push("0")
+        i += 1
+    }
+    r.push(s)
+    r
+}
+
+/// Converts epoch nanoseconds to a UTC+8 (Beijing time) DateTime.
+priv fn beijing_dt(ns: i64) -> std.time.DateTime {
+    let shifted: i64 = ns + 8 * 3600 * 1_000_000_000
+    std.time.utc(std.time.Timestamp { ns: shifted })
+}
+
+priv fn date_stamp() -> str needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    let dt = beijing_dt(ts.ns)
+    let d = dt.date
+    let y = "${d.year}"
+    let m = pad_zero(month_number(d.month), 2)
+    let day = pad_zero(d.day.to_u64(), 2)
+    "$y$m$day"
+}
+
+/// UTC+8 wall-clock line in the style `Wed Dec 30 15:32:50 2026`.
+pub fn beijing_time_line(ts: std.time.Timestamp) -> str {
+    let dt = beijing_dt(ts.ns)
+    let d = dt.date
+    let t = dt.time
+    let wd = std.time.weekday_short(std.time.weekday(d))
+    let mo = std.time.month_short(d.month)
+    let day = pad_zero(d.day.to_u64(), 2)
+    let hh = pad_zero(t.hour.to_u64(), 2)
+    let mm = pad_zero(t.minute.to_u64(), 2)
+    let ss = pad_zero(t.second.to_u64(), 2)
+    "${wd} ${mo} ${day} ${hh}:${mm}:${ss} ${d.year}"
+}
+
+/// UTC+8 timestamp for debug lines, e.g. `2026-12-30 15:32:50.536`.
+priv fn beijing_stamp(ns: i64) -> str {
+    let dt = beijing_dt(ns)
+    let d = dt.date
+    let t = dt.time
+    let ms: u64 = (ns % 1_000_000_000).to_u64() / 1_000_000
+    "${d.year}-${pad_zero(month_number(d.month), 2)}-${pad_zero(d.day.to_u64(), 2)} ${pad_zero(t.hour.to_u64(), 2)}:${pad_zero(t.minute.to_u64(), 2)}:${pad_zero(t.second.to_u64(), 2)}.${pad_zero(ms, 3)}"
+}
+
+/// Creates the logs directory and the daily log file if needed.
+/// Returns the log file path on success.
+pub fn init_file() -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let dir = default_dir()
+    let present = std.sys.Fs.exists(dir) catch { _ => false }
+    if !present {
+        let ok = (try std.sys.Fs.make_dir_all(dir))
+        match ok {
+            .Ok(_) => (),
+            .Err(_) => return .None,
+        }
+    }
+    let name = "rcurl-${date_stamp()}.log"
+    let path = std.path.join(dir, name)
+    let exists = std.sys.Fs.exists(path) catch { _ => false }
+    if !exists {
+        let header = "# rcurl debug log\n"
+        let bytes: Vec<u8> = std.bytes.of_str(header)
+        match (try std.sys.Fs.write(path, bytes)) {
+            .Ok(_) => (),
+            .Err(_) => return .None,
+        }
+    }
+    let sep = "\n# --- session start: ${beijing_time_line(std.sys.Clock.wall())} (UTC+8) ---\n"
+    let old = std.sys.Fs.read_text(path) catch { _ => "" }
+    let all = "$old$sep"
+    let bytes: Vec<u8> = std.bytes.of_str(all)
+    match (try std.sys.Fs.write(path, bytes)) {
+        .Ok(_) => .Some(path),
+        .Err(_) => .None,
+    }
+}
+
+/// Appends one debug line to the log file when logging is enabled.
+pub fn debug(path_opt: Option<str>, msg: str) needs { std.sys.Fs, std.sys.Clock } {
+    match path_opt {
+        .None => (),
+        .Some(path) => {
+            let ts = std.sys.Clock.wall()
+            let line = "[${beijing_stamp(ts.ns)}] DEBUG ${msg}\n"
+            let old = std.sys.Fs.read_text(path) catch { _ => "" }
+            let all = "$old$line"
+            let bytes: Vec<u8> = std.bytes.of_str(all)
+            std.sys.Fs.write(path, bytes) catch { _ => () }
+        },
+    }
+}
+
+/// Logs a key/value debug field.
+pub fn debug_kv(path_opt: Option<str>, key: str, value: str) needs { std.sys.Fs, std.sys.Clock } {
+    debug(path_opt, "$key=$value")
+}
