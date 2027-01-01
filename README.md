@@ -1,7 +1,7 @@
 # rcurl
 
 `rcurl` is a command-line tool for transferring data with URLs, inspired by cURL, implemented in
-[Blood](https://github.com/anomalyco/blood) (v0.0.29). The repository is a Blood workspace rooted at
+[Blood](https://github.com/anomalyco/blood) (v0.0.30). The repository is a Blood workspace rooted at
 `workspace.blood`.
 
 ## Layout
@@ -10,7 +10,7 @@
 |---|---|
 | `workspace.blood` | Workspace root (`rcurl` package plus cross-package grants) |
 | `package.blood` | The `rcurl` package manifest (`entry: rcurl.main`, deps and FFI/caps) |
-| `package.lock` | Pins the first-party Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.29 |
+| `package.lock` | Pins the first-party Blood packages used (`http`, `git`, `walk`, `tui`, `diff`, `tls`, …) at v0.0.30 |
 | `src/` | Source code (namespace `rcurl.*`), grouped by module (see the tree below) |
 | `tests/` | Unit tests (`*_tests.blood`, namespace `rcurl.tests`), kept out of `src/` |
 | `scripts/build-blood.ps1` | Check + test + lint + build helper |
@@ -45,7 +45,7 @@ on-disk paths, so moving a file between folders does not change its API. Tests l
 
 ## Build, test and lint
 
-The workspace needs Blood 0.0.29 and Clang 16+ (for example the SDK installs under
+The workspace needs Blood 0.0.30 and Clang 16+ (for example the SDK installs under
 `D:\sdk\blood` and `D:\sdk\llvm-23.1.7`). From the repository root:
 
 ```powershell
@@ -173,4 +173,4 @@ vendored packages and `std.sys`. Remaining differences:
 - `blood lint .` is clean (0 findings).
 
 `blood check`, `blood test .` (21 tests), `blood lint .` and the optimized
-`blood build rcurl.main -o dist/rcurl.exe` all succeed on Windows with Blood 0.0.29.
+`blood build rcurl.main -o dist/rcurl.exe` all succeed on Windows with Blood 0.0.30.
