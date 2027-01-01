@@ -5,75 +5,17 @@ pub const MAX_REDIRECTS: u8 = 10
 
 /// The canonical reason phrase for an HTTP status code.
 pub fn reason_phrase(code: u16) -> str {
-    match code {
-        100 => "Continue",
-        101 => "Switching Protocols",
-        102 => "Processing",
-        103 => "Early Hints",
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        203 => "Non-Authoritative Information",
-        204 => "No Content",
-        205 => "Reset Content",
-        206 => "Partial Content",
-        300 => "Multiple Choices",
-        301 => "Moved Permanently",
-        302 => "Found",
-        303 => "See Other",
-        304 => "Not Modified",
-        305 => "Use Proxy",
-        307 => "Temporary Redirect",
-        308 => "Permanent Redirect",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        402 => "Payment Required",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        406 => "Not Acceptable",
-        407 => "Proxy Authentication Required",
-        408 => "Request Timeout",
-        409 => "Conflict",
-        410 => "Gone",
-        411 => "Length Required",
-        412 => "Precondition Failed",
-        413 => "Payload Too Large",
-        414 => "URI Too Long",
-        415 => "Unsupported Media Type",
-        416 => "Range Not Satisfiable",
-        417 => "Expectation Failed",
-        418 => "I'm a teapot",
-        421 => "Misdirected Request",
-        422 => "Unprocessable Entity",
-        425 => "Too Early",
-        426 => "Upgrade Required",
-        428 => "Precondition Required",
-        429 => "Too Many Requests",
-        431 => "Request Header Fields Too Large",
-        451 => "Unavailable For Legal Reasons",
-        500 => "Internal Server Error",
-        501 => "Not Implemented",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        504 => "Gateway Timeout",
-        505 => "HTTP Version Not Supported",
-        506 => "Variant Also Negotiates",
-        507 => "Insufficient Storage",
-        508 => "Loop Detected",
-        510 => "Not Extended",
-        511 => "Network Authentication Required",
-        _ => "<unknown status code>",
+    let reason = http.reason(code)
+    if reason.len() == 0 {
+        "<unknown status code>"
+    } else {
+        reason.clone()
     }
 }
 
 /// Whether `method` can be represented by the Blood http client's standard method set.
 pub fn standard_method(method: str) -> bool {
-    match rcurl.common.lower(method) {
-        "get" | "head" | "post" | "put" | "delete" | "patch" | "options" | "connect"
-        | "trace" | "query" => true,
-        _ => false,
-    }
+    method_for(method) is .Some(_)
 }
 
 pub fn method_for(method: str) -> Option<http.Method> {
@@ -94,62 +36,23 @@ pub fn method_for(method: str) -> Option<http.Method> {
 
 /// Extracts the path component of a URL, defaulting to `/`.
 pub fn url_path(url: str) -> str {
-    let sep: u64 = url.find("://") ?? std.u64.MAX
-    let rest: str = if sep == std.u64.MAX { url } else { url[sep + 3..] }
-    let slash: u64 = rest.find("/") ?? std.u64.MAX
-    if slash == std.u64.MAX {
-        return "/"
+    let u: std.url.Url = try { std.url.parse(url)? } catch { std.Malformed { .. } => return "/" }
+    if u.path.is_empty() {
+        "/"
+    } else {
+        u.path.clone()
     }
-    let tail = rest[slash..]
-    let q: u64 = tail.find("?") ?? std.u64.MAX
-    let h: u64 = tail.find("#") ?? std.u64.MAX
-    let end = q
-    if h < end {
-        end = h
-    }
-    if end == std.u64.MAX {
-        return tail.clone()
-    }
-    tail[0..end].clone()
 }
 
 pub fn is_https(url: str) -> bool {
-    let sep: u64 = url.find("://") ?? std.u64.MAX
-    if sep == std.u64.MAX {
-        return false
-    }
-    rcurl.common.lower(url[0..sep]) == "https"
+    let u: std.url.Url = try { std.url.parse(url)? } catch { std.Malformed { .. } => return false }
+    std.text.eq_ignore_ascii_case(u.scheme, "https")
 }
 
 /// The host:port that an HTTP proxy would be asked to reach, or None.
 pub fn host_of(url: str) -> str {
-    let sep: u64 = url.find("://") ?? std.u64.MAX
-    let rest: str = if sep == std.u64.MAX { url } else { url[sep + 3..] }
-    let end: u64 = 0
-    while end < rest.len() {
-        let b = rest.byte(end)
-        if b == '/' || b == '?' || b == '#' {
-            break
-        }
-        end += 1
-    }
-    let authority = rest[0..end].clone()
-    let at: u64 = authority.find("@") ?? std.u64.MAX
-    if at != std.u64.MAX {
-        authority = authority[at + 1..].clone()
-    }
-    // Strip an IPv6 bracket and any port.
-    if authority.starts_with("[") {
-        let close: u64 = authority.find("]") ?? std.u64.MAX
-        if close != std.u64.MAX {
-            return authority[0..close + 1].clone()
-        }
-    }
-    let colon: u64 = authority.find(":") ?? std.u64.MAX
-    if colon != std.u64.MAX {
-        return authority[0..colon].clone()
-    }
-    authority
+    let u: std.url.Url = try { std.url.parse(url)? } catch { std.Malformed { .. } => return url.clone() }
+    u.host.clone()
 }
 
 pub fn body_len(b: http.ClientBody) -> u64 {
@@ -179,17 +82,7 @@ pub fn build_multipart(forms: Vec<str>) -> Result<(Vec<u8>, str), str> needs { s
         let value: str = owned[eq + 1..].clone()
         if value.starts_with("@") {
             let path: str = value.replace("@", "")
-            let n: u64 = path.len()
-            let slash: u64 = std.u64.MAX
-            let k: u64 = 0
-            while k < n {
-                let c = path.byte(k)
-                if c == '/' || c == '\\' {
-                    slash = k
-                }
-                k += 1
-            }
-            let filename: str = if slash == std.u64.MAX { path.clone() } else { path[slash + 1..].clone() }
+            let filename: str = rcurl.fsutil.base_name(path)
             if filename.len() == 0 {
                 return .Err("Can not get the name of uploading file.")
             }

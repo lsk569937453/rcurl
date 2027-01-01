@@ -1,13 +1,6 @@
 namespace rcurl.tlsinfo
 
 
-priv fn json_str(value: str) -> str {
-    let out = "\""
-    out.push(rcurl.common.json_escape(value))
-    out.push("\"")
-    out
-}
-
 priv fn suite_name(s: tls.CipherSuite) -> str {
     match s {
         .Aes128GcmSha256 => "TLS_AES_128_GCM_SHA256",
@@ -16,24 +9,9 @@ priv fn suite_name(s: tls.CipherSuite) -> str {
     }
 }
 
-priv fn p2u(n: u32) -> str {
-    if n < 10 {
-        "0${n}"
-    } else {
-        "${n}"
-    }
-}
-
 priv fn iso_from_secs(secs: i64) -> str {
     let ts = std.time.Timestamp { ns: secs * 1_000_000_000 }
-    let dt = std.time.utc(ts)
-    let y = dt.date.year
-    let mo = p2u(dt.date.month.to_u32())
-    let da = p2u(dt.date.day.to_u32())
-    let hh = p2u(dt.time.hour.to_u32())
-    let mi = p2u(dt.time.minute.to_u32())
-    let ss = p2u(dt.time.second.to_u32())
-    "${y}-${mo}-${da}T${hh}:${mi}:${ss}Z"
+    std.time.format_civil(std.time.utc(ts), "%Y-%m-%dT%H:%M:%SZ")
 }
 
 priv fn cert_info_text(chain_len: u8, not_after_iso: str) -> str {
@@ -43,118 +21,132 @@ priv fn cert_info_text(chain_len: u8, not_after_iso: str) -> str {
     s
 }
 
+@derive(std.Json)
+priv struct CertInfoJson {
+    host: str,
+    issuer: str,
+    not_before: str,
+    not_after: str,
+    days_left: i64,
+    status: str,
+    subject: str,
+    issuer_full: str,
+    serial_number: str,
+    validity_not_before: str,
+    validity_not_after: str,
+    subject_alt_names: Vec<str>,
+    key_size: Option<u32>,
+    signature_algorithm: str,
+    public_key_algorithm: str,
+    chain_length: u8,
+}
+
 fn cert_info_json(host: str, chain_len: u8, not_after_iso: str, days_left: i64, status: str) -> str {
-    let o = "{\n"
-    o.push("  \"host\": \"${rcurl.common.json_escape(host)}\",\n")
-    o.push("  \"issuer\": \"\",\n")
-    o.push("  \"not_before\": \"\",\n")
-    o.push("  \"not_after\": \"${not_after_iso}\",\n")
-    o.push("  \"days_left\": ${days_left},\n")
-    o.push("  \"status\": \"${status}\",\n")
-    o.push("  \"subject\": \"\",\n")
-    o.push("  \"issuer_full\": \"\",\n")
-    o.push("  \"serial_number\": \"\",\n")
-    o.push("  \"validity_not_before\": \"\",\n")
-    o.push("  \"validity_not_after\": \"${not_after_iso}\",\n")
-    o.push("  \"subject_alt_names\": [],\n")
-    o.push("  \"key_size\": null,\n")
-    o.push("  \"signature_algorithm\": \"\",\n")
-    o.push("  \"public_key_algorithm\": \"\",\n")
-    o.push("  \"chain_length\": ${chain_len}\n")
-    o.push("}")
-    o
+    let payload = CertInfoJson {
+        host: host.clone(),
+        issuer: "",
+        not_before: "",
+        not_after: not_after_iso.clone(),
+        days_left,
+        status: status.clone(),
+        subject: "",
+        issuer_full: "",
+        serial_number: "",
+        validity_not_before: "",
+        validity_not_after: not_after_iso.clone(),
+        subject_alt_names: [],
+        key_size: .None,
+        signature_algorithm: "",
+        public_key_algorithm: "",
+        chain_length: chain_len,
+    }
+    std.json.encode_pretty(payload)
+}
+
+@derive(std.Json)
+priv struct TlsInfoJson {
+    tls_version: str,
+    cipher_suite: str,
+    peer_certificates: Vec<str>,
 }
 
 fn tls_info_json(version: str, cipher: str) -> str {
-    let o = "{\n"
-    o.push("  \"tls_version\": \"${rcurl.common.json_escape(version)}\",\n")
-    o.push("  \"cipher_suite\": \"${rcurl.common.json_escape(cipher)}\",\n")
-    o.push("  \"peer_certificates\": []\n")
-    o.push("}")
-    o
+    let payload = TlsInfoJson {
+        tls_version: version.clone(),
+        cipher_suite: cipher.clone(),
+        peer_certificates: [],
+    }
+    std.json.encode_pretty(payload)
 }
 
 priv fn port_of(url: str, default_port: u16) -> u16 {
-    let sep: u64 = url.find("://") ?? std.u64.MAX
-    if sep == std.u64.MAX {
-        return default_port
+    let u: std.url.Url = try { std.url.parse(url)? } catch { std.Malformed { .. } => return default_port }
+    match u.port {
+        .Some(p) => p,
+        .None => default_port,
     }
-    let rest: str = url[sep + 3..url.len()].clone()
-    let end: u64 = 0
-    while end < rest.len() {
-        let b = rest.byte(end)
-        if b == '/' || b == '?' || b == '#' {
-            break
-        }
-        end += 1
-    }
-    let authority: str = rest[0..end].clone()
-    let at: u64 = authority.find("@") ?? std.u64.MAX
-    let hostport: str = if at != std.u64.MAX {
-        authority[at + 1..authority.len()].clone()
-    } else {
-        authority.clone()
-    }
-    if hostport.starts_with("[") {
-        let close: u64 = hostport.find("]") ?? std.u64.MAX
-        if close != std.u64.MAX && close + 1 < hostport.len() && hostport.byte(close + 1) == ':' {
-            let p: str = hostport[close + 2..hostport.len()].clone()
-            return (rcurl.common.parse_u64(p) ?? default_port.to_u64()).to_u16()
-        }
-        return default_port
-    }
-    let colon: u64 = hostport.find(":") ?? std.u64.MAX
-    if colon != std.u64.MAX {
-        let p: str = hostport[colon + 1..hostport.len()].clone()
-        return (rcurl.common.parse_u64(p) ?? default_port.to_u64()).to_u16()
-    }
-    default_port
 }
 
-/// Drives a sans-I/O TLS handshake over `fd`, then closes `fd`.
-priv fn drive_handshake(move hs0: tls.TlsHandshake, move fd: std.os.Fd) -> Result<tls.PeerInfo, str> needs { std.sys.Net } {
-    let rx = std.bytes.Bytes.new()
-    let tx = std.bytes.Bytes.new()
-    let hs = hs0
+/// Drives a TLS handshake over `fd` with the native TLS wire driver, then releases the socket.
+priv fn drive_handshake(move conn: tls.Conn, move fd: std.os.Fd, deadline_ms: u64) -> Result<tls.PeerInfo, str>
+    needs { std.sys.Net, tls.Tls, std.sys.Clock } {
+    let wire = tls.io.Wire.new(move fd)
     loop {
-        let prog: tls.Progress = hs.step(mut rx, mut tx) catch { _ => {
-            std.sys.Net.close_quiet(move fd)
+        let step: tls.Step = wire.step_handshake(conn) catch { _ => {
+            tls.Tls.close(move conn)
+            wire.close()
             return .Err("TLS handshake failed")
         } }
-        match prog {
-            .NeedMore { hs: next } => {
-                hs = next
-                if tx.len() > 0 {
-                    let outv: [u8] = tx.view_of()
-                    std.sys.Net.send(fd, outv) catch { _ => {
-                        let _ = hs.abort()
-                        std.sys.Net.close_quiet(move fd)
+        match step {
+            .NeedMore => {
+                match wire.drain() {
+                    .Err(_) => {
+                        tls.Tls.close(move conn)
+                        wire.close()
                         return .Err("send failed during TLS handshake")
-                    } }
-                    tx.clear()
+                    },
+                    .Ok(_) => (),
                 }
-                let n = std.sys.Net.recv_upto(fd, mut rx, 16384) catch { _ => {
-                    let _ = hs.abort()
-                    std.sys.Net.close_quiet(move fd)
-                    return .Err("receive failed during TLS handshake")
-                } }
-                if n == 0 {
-                    let _ = hs.abort()
-                    std.sys.Net.close_quiet(move fd)
-                    return .Err("connection closed during TLS handshake")
+                if wire.needs_recv() {
+                    match wire.receive() {
+                        .Ended => {
+                            tls.Tls.close(move conn)
+                            wire.close()
+                            return .Err("connection closed during TLS handshake")
+                        },
+                        .Failed { .. } => {
+                            tls.Tls.close(move conn)
+                            wire.close()
+                            return .Err("receive failed during TLS handshake")
+                        },
+                        .Blocked => {
+                            if std.sys.Clock.now() / 1_000_000 >= deadline_ms {
+                                tls.Tls.close(move conn)
+                                wire.close()
+                                return .Err("TLS handshake timed out")
+                            }
+                            rcurl.net.sleep_ms(1)
+                        },
+                        .Moved { .. } => (),
+                    }
                 }
             }
-            .Established { session, peer } => {
-                tls.Session.abort(move session)
-                std.sys.Net.close_quiet(move fd)
+            .Established { peer } => {
+                tls.Tls.close(move conn)
+                wire.close()
                 return .Ok(peer)
+            }
+            .ServerEstablished { .. } => {
+                tls.Tls.close(move conn)
+                wire.close()
+                return .Err("unexpected server handshake step")
             }
         }
     }
 }
 
 /// Handles `--tls-info`, `--cert-info` and their JSON variants with the native TLS client.
-pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, tls.Tls } {
     let url: str = o.url ?? ""
     let host = rcurl.httpcmd.host_of(url)
     let port: u16 = port_of(url, 443)
@@ -186,7 +178,6 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
         rcurl.common.errln("Failed to get TLS info: invalid server name $host")
         return 1
     } }
-    let cfg = tls.ClientConfig { server_name: name, roots, alpn: [], sig_schemes: [], groups: [] }
     let seed: [u8; 32] = [0; 32]
     let rnd: Vec<u8> = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => {
         std.sys.Net.close_quiet(move fd)
@@ -199,8 +190,19 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host } {
         si += 1
     }
     let now = std.sys.Clock.wall()
-    let hs = tls.TlsHandshake.client(move cfg, seed, now)
-    let info: tls.PeerInfo = match drive_handshake(move hs, move fd) {
+    let shared_roots: std.sync.Shared<tls.TrustStore> = std.sync.Shared.new<tls.TrustStore>(move roots)
+    let conn_res: Result<tls.Conn, tls.Error> = try tls.Tls.open_client(name, shared_roots, [], [], [], seed, now)
+    std.sync.Shared.release<tls.TrustStore>(move shared_roots)
+    let conn: tls.Conn = match conn_res {
+        .Ok(c) => c,
+        .Err(_) => {
+            std.sys.Net.close_quiet(move fd)
+            rcurl.common.errln("Failed to get TLS info: handshake setup failed")
+            return 1
+        },
+    }
+    let deadline_ms: u64 = std.sys.Clock.now() / 1_000_000 + 30_000
+    let info: tls.PeerInfo = match drive_handshake(move conn, move fd, deadline_ms) {
         .Ok(p) => p,
         .Err(e) => {
             rcurl.common.errln("Failed to get TLS info: $e")

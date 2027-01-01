@@ -15,72 +15,39 @@ priv fn parse_hex_u64(s: str) -> Option<u64> {
         return .None
     }
     let v: u64 = 0
-    let i: u64 = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        let d: u64 = if b >= '0' && b <= '9' {
-            (b - '0').to_u64()
-        } else if b >= 'a' && b <= 'f' {
-            (b - 'a' + 10).to_u64()
-        } else if b >= 'A' && b <= 'F' {
-            (b - 'A' + 10).to_u64()
-        } else {
-            return .None
+    for i in 0..s.len() {
+        let d: u8 = match std.enc.hex_nibble(s.byte(i)) {
+            .Some(d) => d,
+            .None => return .None,
         }
-        v = v * 16 + d
-        i += 1
+        v = v * 16 + d.to_u64()
     }
     .Some(v)
 }
 
 priv fn split_url(url: str) -> Result<(str, str, u16, str), str> {
-    let sep: u64 = url.find("://") ?? std.u64.MAX
-    if sep == std.u64.MAX {
+    if !url.contains("://") {
         return .Err("Invalid URL format")
     }
-    let scheme: str = rcurl.common.lower(url[0..sep].clone())
-    let rest: str = url[sep + 3..].clone()
-    let auth_end: u64 = 0
-    while auth_end < rest.len() {
-        let b = rest.byte(auth_end)
-        if b == '/' || b == '?' || b == '#' {
-            break
-        }
-        auth_end += 1
-    }
-    let authority: str = rest[0..auth_end].clone()
-    let path0: str = if auth_end < rest.len() { rest[auth_end..].clone() } else { "/" }
-    let path: str = path0.clone()
-    let hash: u64 = path0.find("#") ?? std.u64.MAX
-    if hash != std.u64.MAX {
-        path = path0[0..hash].clone()
-    }
-    if path.len() == 0 {
-        path = "/"
-    }
-    let at: u64 = authority.find("@") ?? std.u64.MAX
-    let hostport: str = if at != std.u64.MAX { authority[at + 1..].clone() } else { authority.clone() }
-    let default_port: u16 = if scheme == "https" { 443 } else { 80 }
-    let host: str = hostport.clone()
-    let port: u16 = default_port
-    if hostport.starts_with("[") {
-        let close: u64 = hostport.find("]") ?? std.u64.MAX
-        if close == std.u64.MAX {
-            return .Err("Invalid URL host: $url")
-        }
-        host = hostport[1..close].clone()
-        if close + 1 < hostport.len() && hostport.byte(close + 1) == ':' {
-            port = (rcurl.common.parse_u64(hostport[close + 2..].clone()) ?? default_port.to_u64()).to_u16()
-        }
-    } else {
-        let colon: u64 = hostport.find(":") ?? std.u64.MAX
-        if colon != std.u64.MAX {
-            host = hostport[0..colon].clone()
-            port = (rcurl.common.parse_u64(hostport[colon + 1..].clone()) ?? default_port.to_u64()).to_u16()
-        }
-    }
-    if host.len() == 0 {
+    let u: std.url.Url = try { std.url.parse(url)? } catch { _ => return .Err("Invalid URL format") }
+    let scheme: str = rcurl.common.lower(u.scheme)
+    if u.host.len() == 0 {
         return .Err("URL must include a host")
+    }
+    let host: str = if u.host.starts_with("[") && u.host.ends_with("]") {
+        u.host[1..u.host.len() - 1].clone()
+    } else {
+        u.host.clone()
+    }
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 }
+    let port: u16 = match u.port {
+        .Some(p) => p,
+        .None => default_port,
+    }
+    let base_path: str = if u.path.len() == 0 { "/" } else { u.path.clone() }
+    let path: str = match u.query {
+        .Some(q) => "${base_path}?${q}",
+        .None => base_path,
     }
     .Ok((scheme, host, port, path))
 }

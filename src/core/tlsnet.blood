@@ -79,10 +79,11 @@ pub fn wrap_tls(move fd: std.os.Fd, host: str, roots: tls.TrustStore, alpn: Vec<
         }
     }
     let now = std.sys.Clock.wall()
-    let hs = tls.io.Handshake.client_manual(move cfg, move fd, seed, now) catch { _ => return .Err("TLS handshake cannot start") }
+    let now_ms: u64 = std.sys.Clock.now() / 1_000_000
+    let hs = tls.io.Handshake.client(move cfg, move fd, seed, now, now_ms, 30_000) catch { _ => return .Err("TLS handshake cannot start") }
     let cur = hs
     loop {
-        let step = cur.advance() catch { _ => return .Err("TLS handshake failed") }
+        let step = cur.drive(std.sys.Clock.now() / 1_000_000) catch { _ => return .Err("TLS handshake failed") }
         match step {
             .Waiting { hs: next } => {
                 cur = next

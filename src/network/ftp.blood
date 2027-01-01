@@ -11,69 +11,34 @@ pub struct FtpUrl {
 
 /// Parses a `scheme://[user[:pass]@]host[:port]/path` FTP URL.
 pub fn parse_url(url: str) -> Result<FtpUrl, str> {
-    let sep: u64 = url.find("://") ?? std.u64.MAX
-    if sep == std.u64.MAX {
+    if !url.contains("://") {
         return .Err("Invalid URL format")
     }
-    let scheme: str = rcurl.common.lower(url[0..sep].clone())
-    let rest: str = url[sep + 3..].clone()
-    let end: u64 = 0
-    while end < rest.len() {
-        let b = rest.byte(end)
-        if b == '/' || b == '?' || b == '#' {
-            break
-        }
-        end += 1
+    let u: std.url.Url = try { std.url.parse(url)? } catch { _ => return .Err("Invalid URL format") }
+    let scheme: str = rcurl.common.lower(u.scheme)
+    if u.host.len() == 0 {
+        return .Err("URL must include a host")
     }
-    let authority: str = rest[0..end].clone()
-    let pathraw: str = if end < rest.len() { rest[end..].clone() } else { "/" }
-    // Drop any query or fragment from the path.
-    let q: u64 = pathraw.find("?") ?? std.u64.MAX
-    let h: u64 = pathraw.find("#") ?? std.u64.MAX
-    let pend = q
-    if h < pend {
-        pend = h
+    let host: str = if u.host.starts_with("[") && u.host.ends_with("]") {
+        u.host[1..u.host.len() - 1].clone()
+    } else {
+        u.host.clone()
     }
-    if pend != std.u64.MAX {
-        pathraw = pathraw[0..pend].clone()
+    let port: u16 = match u.port {
+        .Some(p) => p,
+        .None => 21,
     }
-    let path: str = if pathraw.len() == 0 { "/" } else { pathraw }
-
-    let hostport: str = authority.clone()
+    let path: str = if u.path.len() == 0 { "/" } else { u.path.clone() }
     let user: str = ""
     let pass: Option<str> = .None
-    let at: u64 = authority.find("@") ?? std.u64.MAX
-    if at != std.u64.MAX {
-        let userinfo: str = authority[0..at].clone()
-        hostport = authority[at + 1..].clone()
-        let colon: u64 = userinfo.find(":") ?? std.u64.MAX
-        if colon != std.u64.MAX {
-            user = userinfo[0..colon].clone()
-            pass = .Some(userinfo[colon + 1..].clone())
+    if u.userinfo.len() > 0 {
+        let colon: u64 = u.userinfo.find(":") ?? std.u64.MAX
+        if colon == std.u64.MAX {
+            user = u.userinfo.clone()
         } else {
-            user = userinfo.clone()
+            user = u.userinfo[0..colon].clone()
+            pass = .Some(u.userinfo[colon + 1..].clone())
         }
-    }
-    let host: str = hostport.clone()
-    let port: u16 = 21
-    if hostport.starts_with("[") {
-        let close: u64 = hostport.find("]") ?? std.u64.MAX
-        if close == std.u64.MAX {
-            return .Err("Invalid host")
-        }
-        host = hostport[1..close].clone()
-        if close + 1 < hostport.len() && hostport.byte(close + 1) == ':' {
-            port = (rcurl.common.parse_u64(hostport[close + 2..].clone()) ?? 21).to_u16()
-        }
-    } else {
-        let colon: u64 = hostport.find(":") ?? std.u64.MAX
-        if colon != std.u64.MAX {
-            host = hostport[0..colon].clone()
-            port = (rcurl.common.parse_u64(hostport[colon + 1..].clone()) ?? 21).to_u16()
-        }
-    }
-    if host.len() == 0 {
-        return .Err("URL must include a host")
     }
     .Ok(FtpUrl { scheme, host, port, path, user, pass })
 }

@@ -2,29 +2,17 @@ namespace rcurl.countcmd
 
 priv fn is_binary(data: [u8]) -> bool {
     let n: u64 = if data.len() < 8192 { data.len() } else { 8192 }
-    let i: u64 = 0
-    while i < n {
-        if data[i] == 0 {
-            return true
-        }
-        i += 1
-    }
-    false
+    let head: [u8] = data[0..n]
+    std.bytes.count_byte(head, 0) > 0
 }
 
 priv fn count_lines_in(data: [u8]) -> u64 {
-    let lines: u64 = 0
-    let i: u64 = 0
-    while i < data.len() {
-        if data[i] == '\n' {
-            lines += 1
-        }
-        i += 1
-    }
+    let lines: u64 = std.bytes.count_byte(data, '\n')
     if data.len() > 0 && data[data.len() - 1] != '\n' {
-        lines += 1
+        lines + 1
+    } else {
+        lines
     }
-    lines
 }
 
 /// Counts lines of a candidate file, returning `(extension, lines)` or None when it is binary.

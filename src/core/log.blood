@@ -5,75 +5,28 @@ pub fn default_dir() -> str {
     "logs"
 }
 
-priv fn month_number(m: std.time.Month) -> u64 {
-    let s = std.time.month_short(m)
-    if s == "Jan" { return 1 }
-    if s == "Feb" { return 2 }
-    if s == "Mar" { return 3 }
-    if s == "Apr" { return 4 }
-    if s == "May" { return 5 }
-    if s == "Jun" { return 6 }
-    if s == "Jul" { return 7 }
-    if s == "Aug" { return 8 }
-    if s == "Sep" { return 9 }
-    if s == "Oct" { return 10 }
-    if s == "Nov" { return 11 }
-    12
-}
-
-priv fn pad_zero(n: u64, width: u64) -> str {
-    let s = "${n}"
-    let c = std.text.char_count(s)
-    if c >= width {
-        return s
-    }
-    let r: str = ""
-    let i: u64 = c
-    while i < width {
-        r.push("0")
-        i += 1
-    }
-    r.push(s)
-    r
-}
-
 /// Converts epoch nanoseconds to a UTC+8 (Beijing time) DateTime.
 priv fn beijing_dt(ns: i64) -> std.time.DateTime {
-    let shifted: i64 = ns + 8 * 3600 * 1_000_000_000
-    std.time.utc(std.time.Timestamp { ns: shifted })
+    std.time.at_offset(std.time.Timestamp { ns }, 8 * 3600)
 }
 
 priv fn date_stamp() -> str needs { std.sys.Clock } {
     let ts = std.sys.Clock.wall()
-    let dt = beijing_dt(ts.ns)
-    let d = dt.date
-    let y = "${d.year}"
-    let m = pad_zero(month_number(d.month), 2)
-    let day = pad_zero(d.day.to_u64(), 2)
-    "$y$m$day"
+    std.time.format_civil(beijing_dt(ts.ns), "%Y%m%d")
 }
 
 /// UTC+8 wall-clock line in the style `Wed Dec 30 15:32:50 2026`.
 pub fn beijing_time_line(ts: std.time.Timestamp) -> str {
-    let dt = beijing_dt(ts.ns)
-    let d = dt.date
-    let t = dt.time
-    let wd = std.time.weekday_short(std.time.weekday(d))
-    let mo = std.time.month_short(d.month)
-    let day = pad_zero(d.day.to_u64(), 2)
-    let hh = pad_zero(t.hour.to_u64(), 2)
-    let mm = pad_zero(t.minute.to_u64(), 2)
-    let ss = pad_zero(t.second.to_u64(), 2)
-    "${wd} ${mo} ${day} ${hh}:${mm}:${ss} ${d.year}"
+    std.time.format_civil(beijing_dt(ts.ns), "%a %b %d %H:%M:%S %Y")
 }
 
 /// UTC+8 timestamp for debug lines, e.g. `2026-12-30 15:32:50.536`.
 priv fn beijing_stamp(ns: i64) -> str {
     let dt = beijing_dt(ns)
-    let d = dt.date
-    let t = dt.time
-    let ms: u64 = (ns % 1_000_000_000).to_u64() / 1_000_000
-    "${d.year}-${pad_zero(month_number(d.month), 2)}-${pad_zero(d.day.to_u64(), 2)} ${pad_zero(t.hour.to_u64(), 2)}:${pad_zero(t.minute.to_u64(), 2)}:${pad_zero(t.second.to_u64(), 2)}.${pad_zero(ms, 3)}"
+    let out = std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S.")
+    let ms: u64 = dt.time.nano.to_u64() / 1_000_000
+    std.text.push_u64_pad_start(mut out, ms, 3, std.text.Char(48u32))
+    out
 }
 
 /// Creates the logs directory and the daily log file if needed.

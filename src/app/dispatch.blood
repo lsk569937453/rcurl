@@ -5,8 +5,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
     match o.quick {
         .None => match o.url {
             .Some(u) => {
-                let sep: u64 = u.find("://") ?? std.u64.MAX
-                let scheme: str = if sep == std.u64.MAX { "" } else { rcurl.common.lower(u[0..sep].clone()) }
+                let scheme: str = rcurl.common.url_scheme(u)
                 rcurl.log.debug_kv(o.log_file, "dispatch", "url")
                 rcurl.log.debug_kv(o.log_file, "url", u)
                 rcurl.log.debug_kv(o.log_file, "scheme", scheme)

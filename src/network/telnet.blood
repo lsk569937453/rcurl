@@ -107,7 +107,7 @@ pub fn run(host: str, port: u16) -> u8 needs { std.sys.Host } {
 
     let reader = rcurl.common.stdin_reader()
     loop {
-        let line_opt = reader.read_line()
+        let line_opt: Option<str> = rcurl.common.stdin_next_line(mut reader)
         let line: str = match line_opt {
             .Some(v) => v,
             .None => break,

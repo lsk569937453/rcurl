@@ -51,9 +51,9 @@ test "path helpers" {
 }
 
 test "json and html escaping" {
-    let j = rcurl.common.json_escape("a\"b\\c\nd\te")
-    assert j == "a\\\"b\\\\c\\nd\\te"
+    let j = std.json.encode("a\"b\\c\nd\te")
+    assert j == "\"a\\\"b\\\\c\\nd\\te\""
     let h = rcurl.common.html_escape("a<b>&\"c")
     assert h == "a&lt;b&gt;&amp;&quot;c"
-    assert rcurl.common.json_escape("plain") == "plain"
+    assert std.json.encode("plain") == "\"plain\""
 }

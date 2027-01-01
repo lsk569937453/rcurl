@@ -318,7 +318,8 @@ priv fn line_mode(entries: Vec<str>) -> u8 needs { std.sys.Stdio } {
     }
     rcurl.common.out("Select a command (1-${entries.len()}, q to quit): ")
     let reader = rcurl.common.stdin_reader()
-    let answer: str = match reader.read_line() {
+    let input: Option<str> = rcurl.common.stdin_next_line(mut reader)
+    let answer: str = match input {
         .Some(v) => v,
         .None => return 0,
     }

@@ -8,54 +8,24 @@ pub struct PortInfo {
     pub pid: u32,
 }
 
-priv fn hex_val(b: u8) -> Option<u8> {
-    if b >= '0' && b <= '9' {
-        .Some(b - '0')
-    } else if b >= 'a' && b <= 'f' {
-        .Some(b - 'a' + 10)
-    } else if b >= 'A' && b <= 'F' {
-        .Some(b - 'A' + 10)
-    } else {
-        .None
-    }
-}
-
 priv fn parse_hex_u64(s: str) -> Option<u64> {
     if s.len() == 0 {
         return .None
     }
     let v: u64 = 0
-    let i: u64 = 0
-    while i < s.len() {
-        let d: u8 = match hex_val(s.byte(i)) {
-            .Some(v2) => v2,
+    for i in 0..s.len() {
+        let d: u8 = match std.enc.hex_nibble(s.byte(i)) {
+            .Some(d) => d,
             .None => return .None,
         }
         v = v * 16 + d.to_u64()
-        i += 1
     }
     .Some(v)
 }
 
 priv fn parse_hex_bytes(hex: str) -> Vec<u8> {
-    let out: Vec<u8> = []
-    if hex.len() % 2 != 0 {
-        return out
-    }
-    let i: u64 = 0
-    while i + 1 < hex.len() {
-        let hi: u8 = match hex_val(hex.byte(i)) {
-            .Some(v) => v,
-            .None => return out,
-        }
-        let lo: u8 = match hex_val(hex.byte(i + 1)) {
-            .Some(v) => v,
-            .None => return out,
-        }
-        out.push(hi * 16 + lo)
-        i += 2
-    }
-    out
+    let bytes: Vec<u8> = try { std.enc.hex_decode_vec(hex)? } catch { std.Malformed { .. } => Vec.new<u8>() }
+    bytes
 }
 
 priv fn decode_ipv4(hex: str) -> str {
@@ -63,22 +33,7 @@ priv fn decode_ipv4(hex: str) -> str {
     if bytes.len() != 4 {
         return hex.clone()
     }
-    "${bytes[3]}.${bytes[2]}.${bytes[1]}.${bytes[0]}"
-}
-
-priv fn hex_digit(d: u32) -> str {
-    let digits = "0123456789abcdef"
-    let idx: u64 = d.to_u64()
-    digits[idx..idx + 1].clone()
-}
-
-priv fn hex4(v: u32) -> str {
-    let s = ""
-    s.push(hex_digit((v / 4096) % 16))
-    s.push(hex_digit((v / 256) % 16))
-    s.push(hex_digit((v / 16) % 16))
-    s.push(hex_digit(v % 16))
-    s
+    std.sys.Ipv4Addr.from_octets([bytes[3], bytes[2], bytes[1], bytes[0]]).text()
 }
 
 priv fn decode_ipv6(hex: str) -> str {
@@ -89,36 +44,16 @@ priv fn decode_ipv6(hex: str) -> str {
     if bytes.len() != 16 {
         return hex.clone()
     }
-    let out = ""
-    for g in 0..4 {
+    // /proc/net/tcp6 stores each 32-bit word in host byte order.
+    let net: [u8; 16] = [0; 16]
+    for g in 0..4u64 {
         let i: u64 = g * 4
-        let b0: u32 = bytes[i].to_u32()
-        let b1: u32 = bytes[i + 1].to_u32()
-        let b2: u32 = bytes[i + 2].to_u32()
-        let b3: u32 = bytes[i + 3].to_u32()
-        if g > 0 {
-            out.push(":")
-        }
-        out.push(hex4(b3 * 256 + b2))
-        out.push(":")
-        out.push(hex4(b1 * 256 + b0))
+        net[i] = bytes[i + 3]
+        net[i + 1] = bytes[i + 2]
+        net[i + 2] = bytes[i + 1]
+        net[i + 3] = bytes[i]
     }
-    out
-}
-
-priv fn is_all_digits(s: str) -> bool {
-    if s.len() == 0 {
-        return false
-    }
-    let i: u64 = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        if b < '0' || b > '9' {
-            return false
-        }
-        i += 1
-    }
-    true
+    std.sys.Ipv6Addr.from_octets(net).text()
 }
 
 priv fn socket_inode_of(link: str) -> Option<str> {
@@ -143,10 +78,11 @@ priv fn inode_pid_map() -> std.Map<str, u32> needs { std.sys.Fs } {
     }
     for pe in procs {
         let pname: str = pe.name.clone()
-        if !is_all_digits(pname) {
+        let pid64: Option<u64> = rcurl.common.parse_u64(pname)
+        if pid64 is .None {
             continue
         }
-        let pid: u64 = rcurl.common.parse_u64(pname) ?? 0
+        let pid: u64 = pid64 ?? 0
         let fd_dir = "/proc/${pname}/fd"
         let fds: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list(fd_dir)) {
             .Ok(fds) => fds,

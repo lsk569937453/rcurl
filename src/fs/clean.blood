@@ -111,7 +111,7 @@ pub fn run(target: str, yes: bool) -> u8 needs { std.sys.Host } {
     if !yes {
         rcurl.common.out("Delete them? [y/N] ")
         let reader = rcurl.common.stdin_reader()
-        let answer = reader.read_line()
+        let answer: Option<str> = rcurl.common.stdin_next_line(mut reader)
         let affirmed = match answer {
             .Some(text) => is_affirmative(text),
             .None => false,

@@ -231,24 +231,15 @@ priv fn parse_header_pair(s: str) -> Result<(str, str), CliError> {
 
 /// Validates a load-test URL: only http/https with a host is accepted.
 priv fn validate_lt_url(s: str) -> Result<(), CliError> {
-    let sep: u64 = s.find("://") ?? std.u64.MAX
-    if sep == std.u64.MAX {
+    if !s.contains("://") {
         return .Err(CliError { message: "Invalid URL format: URL must include a scheme (e.g., http:// or https://)" })
     }
-    let scheme = s[0..sep]
+    let u: std.url.Url = try { std.url.parse(s)? } catch { _ => return .Err(CliError { message: "Invalid URL format: URL must include a scheme (e.g., http:// or https://)" }) }
+    let scheme: str = rcurl.common.lower(u.scheme)
     if scheme != "http" && scheme != "https" {
         return .Err(CliError { message: "Invalid URL format: Unsupported scheme: '$scheme'. Only 'http' or 'https' are supported." })
     }
-    let rest = s[sep + 3..]
-    let end: u64 = 0
-    while end < rest.len() {
-        let b = rest.byte(end)
-        if b == '/' || b == '?' || b == '#' {
-            break
-        }
-        end += 1
-    }
-    if end == 0 {
+    if u.host.len() == 0 {
         return .Err(CliError { message: "Invalid URL format: URL must include a host (e.g., 'google.com')" })
     }
     .Ok(())

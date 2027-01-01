@@ -143,58 +143,90 @@ pub fn exit_text(exit: std.sys.Exit) -> str {
     }
 }
 
-/// The checked out branch name, or None for a detached HEAD.
-priv fn read_branch(git_dir: str) -> Option<str> needs { std.sys.Fs } {
-    let head_opt: Option<str> = try std.sys.Fs.read_text(std.path.join(git_dir, "HEAD"))
-    let head = match head_opt {
-        .Some(head) => head,
-        .None => return .None,
+/// Extracts the subsection name from a `[section "sub"]` or `[section.sub]` header.
+priv fn config_subsection(data: [u8], sec: git.config.Section) -> str {
+    let n = data.len()
+    let i: u64 = sec.to
+    if i >= n {
+        return ""
     }
-    let text: str = head.trim().clone()
-    if text.starts_with("ref: refs/heads/") {
-        .Some(text[16..].clone())
-    } else {
-        .None
+    if data[i] == '.' {
+        let start = i + 1
+        let j = start
+        while j < n && data[j] != ']' && data[j] != ' ' && data[j] != '\t' && data[j] != '\r' && data[j] != '\n' {
+            j += 1
+        }
+        return std.text.from_utf8_lossy(data[start..j])
     }
+    let j = i
+    while j < n && data[j] != '"' && data[j] != ']' {
+        j += 1
+    }
+    if j >= n || data[j] != '"' {
+        return ""
+    }
+    let k = j + 1
+    let out: Vec<u8> = []
+    while k < n {
+        let c = data[k]
+        if c == '\\' && k + 1 < n {
+            out.push(data[k + 1])
+            k += 2
+            continue
+        }
+        if c == '"' {
+            break
+        }
+        out.push(c)
+        k += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Parses remote URLs and branch upstreams from a git config.
 priv fn parse_config(text: str) -> Vec<(str, str)> {
     let pairs: Vec<(str, str)> = []
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let data: [u8] = bytes.view_of()
+    let at: u64 = 0
     let section_kind: u64 = 0
     let section_name: str = ""
-    let lines = rcurl.common.split_lines_crlf(text)
-    for raw in lines {
-        let line: str = raw.trim().clone()
-        if line.len() == 0 || line.starts_with("#") || line.starts_with(";") {
-            continue
+    let val_buf: Vec<u8> = []
+    loop {
+        let next: Option<git.config.Item> = git.config.next_item(data, mut at) catch { std.Malformed { .. } => .None }
+        let item = match next {
+            .Some(item) => item,
+            .None => break,
         }
-        if line.starts_with("[") && line.ends_with("]") && line.len() >= 2 {
-            let inner: str = line[1..line.len() - 1].trim().clone()
-            if inner.starts_with("remote \"") && inner.ends_with("\"") {
-                section_kind = 1
-                section_name = inner[8..inner.len() - 1].clone()
-            } else if inner.starts_with("branch \"") && inner.ends_with("\"") {
-                section_kind = 2
-                section_name = inner[8..inner.len() - 1].clone()
-            } else {
-                section_kind = 0
-                section_name = ""
+        match item {
+            .Section(sec) => {
+                let base: str = std.text.from_utf8_lossy(data[sec.from..sec.to])
+                let sub: str = if sec.has_subsection { config_subsection(data, sec) } else { "" }
+                if std.text.eq_ignore_ascii_case(base, "remote") && sec.has_subsection {
+                    section_kind = 1
+                    section_name = sub
+                } else if std.text.eq_ignore_ascii_case(base, "branch") && sec.has_subsection {
+                    section_kind = 2
+                    section_name = sub
+                } else {
+                    section_kind = 0
+                    section_name = ""
+                }
             }
-            continue
-        }
-        let eq: u64 = line.find("=") ?? std.u64.MAX
-        if eq == std.u64.MAX {
-            continue
-        }
-        let key: str = line[0..eq].trim().clone()
-        let value: str = line[eq + 1..].trim().clone()
-        if section_kind == 1 && key == "url" {
-            let name: str = section_name.clone()
-            pairs.push((name, value))
-        } else if section_kind == 2 && key == "remote" {
-            let name: str = section_name.clone()
-            pairs.push(("branch:$name".clone(), value))
+            .BareKey { from: _, to: _ } => (),
+            .Key { from, to } => {
+                let key: str = std.text.from_utf8_lossy(data[from..to])
+                val_buf.clear()
+                git.config.scan_value_into(data, mut at, mut val_buf) catch { std.Malformed { .. } => break }
+                let value: str = std.text.from_utf8_lossy(val_buf.view_of()).trim().clone()
+                if section_kind == 1 && std.text.eq_ignore_ascii_case(key, "url") {
+                    let name: str = section_name.clone()
+                    pairs.push((name, value))
+                } else if section_kind == 2 && std.text.eq_ignore_ascii_case(key, "remote") {
+                    let name: str = section_name.clone()
+                    pairs.push(("branch:${name}".clone(), value))
+                }
+            }
         }
     }
     pairs
@@ -202,27 +234,15 @@ priv fn parse_config(text: str) -> Vec<(str, str)> {
 
 /// Reads the checked out branch, remotes and upstream remote of a repository.
 pub fn read_meta(repo_path: str) -> Result<RepoMeta, str> needs { std.sys.Fs } {
-    let dotgit = std.path.join(repo_path, ".git")
-    let st = std.sys.Fs.stat(dotgit) catch { _ => return .Err("cannot read .git") }
-    let git_dir: str = if st.kind is .Dir {
-        dotgit.clone()
-    } else if st.kind is .File {
-        let text = std.sys.Fs.read_text(dotgit) catch { _ => return .Err("cannot read .git file") }
-        let trimmed: str = text.trim().clone()
-        if !trimmed.starts_with("gitdir:") {
-            return .Err("unsupported .git file")
-        }
-        let target: str = trimmed[7..].trim().clone()
-        if target.starts_with("/") || (target.len() > 1 && target.byte(1) == ':') {
-            target
-        } else {
-            std.path.join(repo_path, target)
-        }
-    } else {
-        return .Err("unsupported .git entry")
+    let repo: git.Repo = git.open(repo_path) catch {
+        std.sys.IoError { .. } => return .Err("cannot read .git"),
+        _ => return .Err("cannot read .git"),
     }
-    let branch = read_branch(git_dir)
-    let config_path = std.path.join(git_dir, "config")
+    let branch: Option<str> = git.refs.head_branch(repo) catch {
+        std.sys.IoError { .. } => return .Err("cannot read .git"),
+        _ => return .Err("cannot read .git"),
+    }
+    let config_path = std.path.join(repo.common_dir, "config")
     let config_text = std.sys.Fs.read_text(config_path) catch { _ => return .Err("cannot read config") }
     let pairs = parse_config(config_text)
     let remotes: Vec<(str, str)> = []

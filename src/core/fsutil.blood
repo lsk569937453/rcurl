@@ -23,58 +23,36 @@ pub fn dir_size(path: str) -> u64 needs { std.sys.Fs } {
 
 /// The final path component, without trailing separators.
 pub fn base_name(path: str) -> str {
-    let end = path.len()
-    let k = end
-    while k > 0 {
-        let b = path.byte(k - 1)
-        if b == '/' || b == '\\' {
-            k -= 1
-        } else {
-            break
-        }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    match std.path.file_name_view_in(flavor, path) {
+        .Some(v) => {
+            let name: str = ""
+            name.push(v)
+            name
+        },
+        .None => "",
     }
-    let start = k
-    while start > 0 {
-        let b = path.byte(start - 1)
-        if b == '/' || b == '\\' {
-            break
-        }
-        start -= 1
-    }
-    path[start..k].clone()
 }
 
 /// The lowercase extension of a path's final component, or the empty string.
 pub fn extension_of(path: str) -> str {
-    let name = base_name(path)
-    let dot: u64 = std.text.rfind(name, ".") ?? std.u64.MAX
-    if dot == std.u64.MAX || dot == 0 {
-        return ""
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let ext: str = try { std.path.extension_in(flavor, path)? } catch { std.NotFound { .. } => return "" }
+    if ext.is_empty() {
+        ""
+    } else {
+        rcurl.common.lower(ext)
     }
-    rcurl.common.lower(name[dot + 1..].clone())
 }
 
 /// Splits a path into non-empty segments on `/` and `\`.
 pub fn path_segments(path: str) -> Vec<str> {
     let segs: Vec<str> = []
-    let buf = std.bytes.Bytes.new()
-    let i: u64 = 0
-    while i < path.len() {
-        let b = path.byte(i)
-        if b == '/' || b == '\\' {
-            if buf.len() > 0 {
-                let s: str = buf.to_str() ?? ""
-                segs.push(s)
-                buf.clear()
-            }
-        } else {
-            buf.push_byte(b)
+    let normalized: str = path.replace("\\", "/")
+    for part in normalized.split("/") {
+        if part.len() > 0 {
+            segs.push(part.clone())
         }
-        i += 1
-    }
-    if buf.len() > 0 {
-        let s: str = buf.to_str() ?? ""
-        segs.push(s)
     }
     segs
 }
@@ -84,21 +62,13 @@ pub fn relative_to(root: str, path: str) -> str {
     if path == root {
         return path.clone()
     }
-    if path.len() > root.len() && path.starts_with(root) {
-        let rest: str = path[root.len()..].clone()
-        while rest.len() > 0 {
-            let b = rest.byte(0)
-            if b == '/' || b == '\\' {
-                rest = rest[1..].clone()
-            } else {
-                break
-            }
-        }
-        if rest.len() > 0 {
-            return rest
-        }
+    let flavor: std.path.PathFlavor = if path.contains("\\") { .Windows } else { .Posix }
+    let rel: str = std.path.relative_in(flavor, root, path)
+    if rel.starts_with("..") {
+        path.clone()
+    } else {
+        rel
     }
-    path.clone()
 }
 
 /// Directory names that `rcurl clean` removes outright.
