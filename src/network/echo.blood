@@ -140,12 +140,54 @@ priv layer EchoApp: http.App {
     }
 }
 
-/// Starts a local HTTP echo server on 127.0.0.1:`port` (port 0 picks a free port).
+/// Bind address from `RCURL_ECHO_BIND` (default `0.0.0.0`, every interface; set `127.0.0.1` for loopback only).
+priv fn echo_bind_addr() -> Result<u32, str> needs { std.sys.Env } {
+    let raw: str = match std.sys.Env.var("RCURL_ECHO_BIND") {
+        .Some(value) => value,
+        .None => "0.0.0.0".clone(),
+    }
+    let parsed: Option<u32> = try {
+        .Some(std.sys.Ipv4Addr.parse(raw)?.bits())
+    } catch {
+        _ => .None,
+    }
+    match parsed {
+        .Some(bits) => .Ok(bits),
+        .None => .Err("invalid RCURL_ECHO_BIND '$raw': expected an IPv4 address such as 127.0.0.1 or 0.0.0.0"),
+    }
+}
+
+/// `true` when `RCURL_ECHO_REUSEPORT` is `1` or `true`: lets several echo processes share one port.
+priv fn echo_reuseport() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("RCURL_ECHO_REUSEPORT") {
+        .Some(value) => value == "1" || value == "true",
+        .None => false,
+    }
+}
+
+priv fn open_echo_listener(addr: u32, port: u16, reuseport: bool) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    if reuseport {
+        http.listen_reuseport_on(addr, port)?
+    } else {
+        http.listen_on(addr, port)?
+    }
+}
+
+/// Starts an HTTP echo server on `addr:port` (default `0.0.0.0`, port 0 picks a free port).
 pub fn run(port: u16) -> u8 needs { std.sys.Host } {
-    let listener = match (try http.listen(port)) {
+    let addr: u32 = match echo_bind_addr() {
+        .Ok(bits) => bits,
+        .Err(message) => {
+            rcurl.common.errln("error: $message")
+            return 2
+        },
+    }
+    let host_text: str = std.sys.Ipv4Addr.from_bits(addr).text()
+    let reuseport: bool = echo_reuseport()
+    let listener = match (try open_echo_listener(addr, port, reuseport)) {
         .Ok(fd) => fd,
         .Err(e) => {
-            rcurl.common.errln("error: failed to listen on 127.0.0.1:$port: $e")
+            rcurl.common.errln("error: failed to listen on $host_text:$port: $e")
             return 1
         },
     }
@@ -153,7 +195,7 @@ pub fn run(port: u16) -> u8 needs { std.sys.Host } {
         .Ok(p) => p,
         .Err(_) => port,
     }
-    rcurl.common.outln("echo server listening on http://127.0.0.1:${bound_port}")
+    rcurl.common.outln("echo server listening on http://${host_text}:${bound_port}")
     let options: http.ServeOptions = http.ServeOptions {
         config: http.Config {
             max_body: 64 * 1024 * 1024,

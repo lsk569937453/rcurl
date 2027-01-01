@@ -148,7 +148,7 @@ Examples:
   rcurl count .                               # Count lines of code
   rcurl git .                                 # Git statistics HTML report
   rcurl telnet example.com 80                 # Telnet to host:port
-  rcurl echo                                  # Start HTTP echo server on 127.0.0.1:8791
+  rcurl echo                                  # Start HTTP echo server on 0.0.0.0:8791
   rcurl echo 8080                             # Start HTTP echo server on port 8080
   rcurl ns google.com                         # DNS lookup (like dig)
   rcurl whois google.com                      # WHOIS lookup

@@ -95,8 +95,9 @@ formats are ported from the Rust implementation:
   at the prompt for editing/execution; elsewhere (or if injection fails) it is printed instead.
 - **ping / disk / count / clean / whois / ns / port / lt / git / pull / telnet / ftp / echo** –
   all quick commands and aliases (`p`, `d`, `c`, `g`, `t`, `w`, `l`, `cl`, `pl`).
-- **`echo`** – starts a local HTTP echo server on `127.0.0.1` (`rcurl echo [port]`, default
-  8791, port 0 picks a free port). It is implemented in Blood as an `http.App` served by the
+- **`echo`** – starts an HTTP echo server on `0.0.0.0` (`rcurl echo [port]`, default
+  8791, port 0 picks a free port; `RCURL_ECHO_BIND` overrides the bind address, e.g.
+  `127.0.0.1` for loopback only). It is implemented in Blood as an `http.App` served by the
   package's event-driven `http.serve_on` reactor (`std.sys.Net`/`std.sys.Poll`), without spawning
   any external server process. Connections are HTTP/1.1 keep-alive (persistent, closing only on
   `Connection: close`/HTTP/1.0/error) and many concurrent sockets share one reactor loop. It
