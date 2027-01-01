@@ -78,8 +78,9 @@ formats are ported from the Rust implementation:
   referer, range, Basic auth from `-u`, redirects (max 10, rebuilt from the CLI options each
   hop), `-v`/`-vv` request/response logging, `--time` timing block, `-I` response headers only,
   `-o` file output and UTF-8 body printing with the same binary-output warnings.
-  Uses the Blood `http` package client (`http.ClientFetch` with HTTP and private addresses
-  enabled). TLS verification uses the system trust store through `std.sys.TlsRoots`.
+  Uses the Blood `http` package client (`http.Client.Reactor` with HTTP and private addresses
+  enabled and a shared keep-alive connection pool). TLS verification uses the system trust store
+  through `std.sys.TlsRoots`.
   Paths the package client does not expose (custom CA file `-c`, non-standard HTTP methods,
   HTTP(S) proxy environment variables) run through the native fallback in
   `src/http/external.blood`, which builds HTTP/1.1 requests over `rcurl.tlsnet` (plain TCP or
@@ -95,16 +96,19 @@ formats are ported from the Rust implementation:
 - **ping / disk / count / clean / whois / ns / port / lt / git / pull / telnet / ftp / echo** –
   all quick commands and aliases (`p`, `d`, `c`, `g`, `t`, `w`, `l`, `cl`, `pl`).
 - **`echo`** – starts a local HTTP echo server on `127.0.0.1` (`rcurl echo [port]`, default
-  8791, port 0 picks a free port). It is implemented directly in Blood on `std.sys.Net`
-  (`listen`/`accept`/`recv_upto`/`send`) with a scoped task pool whose worker count follows the
-  runtime CPU width (`std.tasks.Tasks.width()`), without spawning any external server process. It mirrors `tools/echo_server.py`: `/hello`,
-  `/redirect`, `/status/404`, `/binary`, `/download` and `/upload` have fixed responses, and any
-  other path returns a JSON document with `method`, `path`, `headers` and `body` (UTF-8 text or
-  lowercase hex when the body is binary). Request bodies support `Content-Length`, chunked
-  transfer coding and `Expect: 100-continue`; responses send `Connection: close`.
+  8791, port 0 picks a free port). It is implemented in Blood as an `http.App` served by the
+  package's event-driven `http.serve_on` reactor (`std.sys.Net`/`std.sys.Poll`), without spawning
+  any external server process. Connections are HTTP/1.1 keep-alive (persistent, closing only on
+  `Connection: close`/HTTP/1.0/error) and many concurrent sockets share one reactor loop. It
+  mirrors `tools/echo_server.py`: `/hello`, `/redirect`, `/status/404`, `/binary`, `/download`
+  and `/upload` have fixed responses, and any other path returns a JSON document with `method`,
+  `path`, `headers` and `body` (UTF-8 text or lowercase hex when the body is binary). Request
+  bodies support `Content-Length`, chunked transfer coding and `Expect: 100-continue`.
 - **`lt`** – request-count and duration modes, concurrent workers (one task per worker via
-  `scope`/`fork`), per-request timeout (ClientFetch phase timeouts), latency min/max/avg and
-  P50/P90/P95/P99, status-code and deduplicated error tables.
+  `scope`/`fork`), per-request timeout (client phase timeouts) over the shared keep-alive pool,
+  latency min/max/avg and P50/P90/P95/P99, status-code and deduplicated error tables. Failed
+  requests are counted in `Total Requests` and in the percentage denominators, with a separate
+  `Success Rate` line and an error summary including each failure's share.
 - **`pull`** – scans for `.git` roots with the vendored `walk` package (ignores + skip list),
   parses remotes/HEAD/upstream from `.git/config` and `.git/HEAD`, prefers the tracked upstream,
   supports `--dry-run`, `-j N` (parallel `git pull --no-edit` with captured output via
@@ -147,7 +151,7 @@ network transports, TLS, git analysis and port inspection are implemented in Blo
 vendored packages and `std.sys`. Remaining differences:
 
 - **`--http2` / `--http2-prior-knowledge`** are accepted, but requests currently fall back to
-  HTTP/1.1 with a warning: `http.ClientFetch` talks HTTP/1.1.
+  HTTP/1.1 with a warning: `http.Client.Reactor` talks HTTP/1.1.
 - **`-k` (insecure TLS)** is rejected on `https://` and `ftps://` with a clear error: the
   vendored `tls` package exposes no switch to disable certificate verification (the fallback
   client and FTPS use `tls.ClientConfig` with verified trust roots).

@@ -1,15 +1,5 @@
 namespace rcurl.echocmd
 
-priv const MAX_HEADER_BYTES: u64 = 64 * 1024
-priv const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024
-
-priv struct RequestHead {
-    method: str,
-    target: str,
-    version: str,
-    headers: Vec<(str, str)>,
-}
-
 /// Escapes `s` as a JSON string body (without the surrounding quotes).
 pub fn escape_json(s: str) -> str {
     let out = std.bytes.Bytes.new()
@@ -78,313 +68,81 @@ pub fn build_echo_json(method: str, target: str, headers: Vec<(str, str)>, body:
     out
 }
 
-priv fn fill_more(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Net } {
-    match (try std.sys.Net.recv_upto(fd, mut buf, 8192)) {
-        .Ok(n) => n > 0,
-        .Err(_) => false,
+/// Parses the raw header lines of a request head into `(name, value)` pairs in wire order.
+priv fn request_header_pairs(rx: [u8], span: std.bytes.Span) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if span.len == 0u32 {
+        return out
     }
-}
-
-priv fn ensure_len(fd: std.os.Fd, mut buf: std.bytes.Bytes, need: u64) -> bool needs { std.sys.Net } {
-    while buf.len() < need {
-        if !fill_more(fd, mut buf) {
-            return false
-        }
-        if buf.len() > MAX_HEADER_BYTES + MAX_BODY_BYTES {
-            return false
-        }
+    let off: u64 = span.off.to_u64()
+    let end: u64 = off + span.len.to_u64()
+    if end > rx.len {
+        return out
     }
-    true
-}
-
-priv fn find_header_end(data: [u8]) -> u64 {
-    if data.len() < 4 {
-        return std.u64.MAX
-    }
-    let i: u64 = 0
-    while i + 3 < data.len() {
-        if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
-            return i
-        }
-        i += 1
-    }
-    std.u64.MAX
-}
-
-priv fn find_crlf_from(data: [u8], start: u64) -> u64 {
-    if data.len() < 2 || start + 1 >= data.len() {
-        return std.u64.MAX
-    }
-    let i = start
-    while i + 1 < data.len() {
-        if data[i] == 13 && data[i + 1] == 10 {
-            return i
-        }
-        i += 1
-    }
-    std.u64.MAX
-}
-
-priv fn read_head_end(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> u64 needs { std.sys.Net } {
-    loop {
-        let end = find_header_end(buf.view_of())
-        if end != std.u64.MAX {
-            return end
-        }
-        if buf.len() > MAX_HEADER_BYTES {
-            return std.u64.MAX
-        }
-        if !fill_more(fd, mut buf) {
-            return std.u64.MAX
-        }
-    }
-}
-
-priv fn parse_head(text: str) -> Result<RequestHead, str> {
+    let text: str = std.text.from_utf8_lossy(rx[off..end])
     let lines = std.text.lines(text)
-    if lines.len() == 0 {
-        return .Err("empty request")
-    }
-    let parts = std.text.split_whitespace(lines[0])
-    if parts.len() < 3 {
-        return .Err("malformed request line")
-    }
-    let headers: Vec<(str, str)> = []
-    let i: u64 = 1
+    let i: u64 = 0
     while i < lines.len() {
         let line = lines[i]
         let colon: u64 = line.find(":") ?? std.u64.MAX
         if colon != std.u64.MAX {
-            let name = line[0..colon].trim().clone()
-            let value = line[colon + 1..].trim().clone()
-            headers.push((name, value))
+            out.push((line[0..colon].trim().clone(), line[colon + 1..].trim().clone()))
         }
         i += 1
     }
-    .Ok(RequestHead {
-        method: parts[0].clone(),
-        target: parts[1].clone(),
-        version: parts[2].clone(),
-        headers,
-    })
+    out
 }
 
-priv fn header_value(headers: Vec<(str, str)>, name: str) -> Option<str> {
-    let i: u64 = 0
-    while i < headers.len() {
-        if std.text.eq_ignore_ascii_case(headers[i].0, name) {
-            return .Some(headers[i].1.clone())
-        }
-        i += 1
-    }
-    .None
+priv fn text_response(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body).with_content_type("text/plain; charset=utf-8")
 }
 
-priv fn parse_hex_size(s: str) -> Option<u64> {
-    let line = s.trim()
-    let semi: u64 = line.find(";") ?? std.u64.MAX
-    let digits: str = if semi != std.u64.MAX { line[0..semi].clone() } else { line.clone() }
-    if digits.len() == 0 {
-        return .None
+/// The echo HTTP application: one keep-alive connection serves any number of requests, and the
+/// `http` server reactor drives every connection without a thread per socket.
+priv layer EchoApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/*path", 1u32)?
+        b.add(http.Method.Head, "/*path", 2u32)?
+        b.add(http.Method.Post, "/*path", 3u32)?
+        b.add(http.Method.Put, "/*path", 4u32)?
+        b.add(http.Method.Delete, "/*path", 5u32)?
+        b.add(http.Method.Patch, "/*path", 6u32)?
+        b.add(http.Method.Options, "/*path", 7u32)?
+        b.add(http.Method.Trace, "/*path", 8u32)?
+        b.add(http.Method.Query, "/*path", 9u32)?
     }
-    let v: u64 = 0
-    let i: u64 = 0
-    while i < digits.len() {
-        let d: u8 = match std.enc.hex_nibble(digits.byte(i)) {
-            .Some(d) => d,
-            .None => return .None,
-        }
-        v = v * 16 + d.to_u64()
-        i += 1
-    }
-    .Some(v)
-}
 
-priv fn read_chunked_body(fd: std.os.Fd, mut buf: std.bytes.Bytes, start: u64) -> Option<Vec<u8>> needs { std.sys.Net } {
-    let body = std.bytes.Bytes.new()
-    let pos = start
-    loop {
-        let crlf = find_crlf_from(buf.view_of(), pos)
-        if crlf == std.u64.MAX {
-            if buf.len() > MAX_HEADER_BYTES + MAX_BODY_BYTES {
-                return .None
-            }
-            if !fill_more(fd, mut buf) {
-                return .None
-            }
-            continue
-        }
-        let line = std.text.from_utf8_lossy(buf.view_of()[pos..crlf])
-        let size: u64 = match parse_hex_size(line) {
-            .Some(v) => v,
-            .None => return .None,
-        }
-        if size == 0 {
-            break
-        }
-        if size > MAX_BODY_BYTES || body.len() > MAX_BODY_BYTES - size {
-            return .None
-        }
-        pos = crlf + 2
-        if !ensure_len(fd, mut buf, pos + size + 2) {
-            return .None
-        }
-        body.push_bytes(buf.view_of()[pos..pos + size])
-        pos = pos + size + 2
-    }
-    .Some(body.into_vec())
-}
-
-priv fn build_response_head(status: u16, content_type: str, content_length: u64, location: Option<str>) -> str {
-    let reason = rcurl.httpcmd.reason_phrase(status)
-    let head = "HTTP/1.1 $status $reason\r\n".clone()
-    head.push("Content-Type: $content_type\r\n")
-    head.push("Content-Length: $content_length\r\n")
-    match location {
-        .Some(loc) => head.push("Location: $loc\r\n"),
-        .None => (),
-    }
-    head.push("Connection: close\r\n\r\n")
-    head
-}
-
-priv fn send_response(
-    fd: std.os.Fd,
-    status: u16,
-    content_type: str,
-    body: [u8],
-    location: Option<str>,
-    include_body: bool,
-) needs { std.sys.Net } {
-    let head = build_response_head(status, content_type, body.len(), location)
-    let wire = std.bytes.Bytes.new()
-    wire.push_str(head)
-    if include_body {
-        wire.push_bytes(body)
-    }
-    match (try std.sys.Net.send(fd, wire.view_of())) {
-        .Ok(_) => (),
-        .Err(_) => (),
-    }
-}
-
-priv fn send_bad_request(fd: std.os.Fd, message: str) needs { std.sys.Net } {
-    let body = std.bytes.of_str("$message\n")
-    send_response(fd, 400, "text/plain; charset=utf-8", body.view_of(), .None, true)
-}
-
-priv fn handle_connection(fd: std.os.Fd) needs { std.sys.Net } {
-    let buf = std.bytes.Bytes.new()
-    let head_end = read_head_end(fd, mut buf)
-    if head_end == std.u64.MAX {
-        return
-    }
-    let head_text = std.text.from_utf8_lossy(buf.view_of()[0..head_end])
-    let head = match parse_head(head_text) {
-        .Ok(h) => h,
-        .Err(message) => {
-            send_bad_request(fd, message)
-            return
-        },
-    }
-    let chunked: bool = match header_value(head.headers, "transfer-encoding") {
-        .Some(v) => rcurl.common.lower(v).contains("chunked"),
-        .None => false,
-    }
-    let content_length: u64 = match header_value(head.headers, "content-length") {
-        .Some(v) => rcurl.common.parse_u64(v) ?? std.u64.MAX,
-        .None => 0,
-    }
-    match header_value(head.headers, "expect") {
-        .Some(v) => if rcurl.common.lower(v).contains("100-continue") {
-            let interim = std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n")
-            match (try std.sys.Net.send(fd, interim.view_of())) {
-                .Ok(_) => (),
-                .Err(_) => (),
-            }
-        },
-        .None => (),
-    }
-    let start = head_end + 4
-    let body: Vec<u8> = if chunked {
-        match read_chunked_body(fd, mut buf, start) {
-            .Some(b) => b,
-            .None => {
-                send_bad_request(fd, "malformed chunked request body")
-                return
+    fn handle(mut req: http.Request) -> http.Response {
+        let path: str = http.path(req.rx.view_of(), req.head)
+        match path {
+            "/redirect" => http.Response.empty(302u16).with_header("Location", "/hello"),
+            "/hello" => text_response(200u16, "hello from echo server\n"),
+            "/status/404" => text_response(404u16, "not found\n"),
+            "/binary" => http.Response.bytes(200u16, [0u8, 1u8, 2u8, 255u8, 254u8].to_vec()),
+            "/download" => {
+                let repeated = rcurl.common.repeat("0123456789abcdef", 64)
+                let all = std.bytes.of_str(repeated)
+                let payload: Vec<u8> = all[0..1000].to_vec()
+                http.Response.bytes(200u16, move payload)
+            },
+            "/upload" => {
+                let payload = "uploaded ${req.body_bytes().len()} bytes\n"
+                text_response(200u16, move payload)
+            },
+            _ => {
+                let target: str = http.target(req.rx.view_of(), req.head)
+                let method: str = http.method_name(req.method())
+                let headers: Vec<(str, str)> = request_header_pairs(req.rx.view_of(), req.head.headers)
+                let json = build_echo_json(method, target, headers, req.body_bytes())
+                http.Response.text(200u16, move json).with_content_type("application/json")
             },
         }
-    } else if content_length > MAX_BODY_BYTES {
-        send_bad_request(fd, "request body too large")
-        return
-    } else if content_length > 0 {
-        if !ensure_len(fd, mut buf, start + content_length) {
-            send_bad_request(fd, "incomplete request body")
-            return
-        }
-        buf.view_of()[start..start + content_length].to_vec()
-    } else {
-        []
-    }
-
-    let question: u64 = head.target.find("?") ?? std.u64.MAX
-    let route_path: str = if question != std.u64.MAX {
-        head.target[0..question].clone()
-    } else {
-        head.target.clone()
-    }
-    let include_body = !std.text.eq_ignore_ascii_case(head.method, "HEAD")
-    let content_type = "text/plain; charset=utf-8"
-    match route_path {
-        "/redirect" => {
-            let empty: Vec<u8> = []
-            send_response(fd, 302, content_type, empty.view_of(), .Some("/hello"), include_body)
-        }
-        "/hello" => {
-            let payload = std.bytes.of_str("hello from echo server\n")
-            send_response(fd, 200, content_type, payload.view_of(), .None, include_body)
-        }
-        "/status/404" => {
-            let payload = std.bytes.of_str("not found\n")
-            send_response(fd, 404, content_type, payload.view_of(), .None, include_body)
-        }
-        "/binary" => {
-            let payload: Vec<u8> = [0u8, 1u8, 2u8, 255u8, 254u8].to_vec()
-            send_response(fd, 200, "application/octet-stream", payload.view_of(), .None, include_body)
-        }
-        "/download" => {
-            let repeated = rcurl.common.repeat("0123456789abcdef", 64)
-            let all = std.bytes.of_str(repeated)
-            let payload: Vec<u8> = all[0..1000].to_vec()
-            send_response(fd, 200, "application/octet-stream", payload.view_of(), .None, include_body)
-        }
-        "/upload" => {
-            let payload = std.bytes.of_str("uploaded ${body.len()} bytes\n")
-            send_response(fd, 200, content_type, payload.view_of(), .None, include_body)
-        }
-        _ => {
-            let json = build_echo_json(head.method, head.target, head.headers, body.view_of())
-            let payload = std.bytes.of_str(json)
-            send_response(fd, 200, "application/json", payload.view_of(), .None, include_body)
-        }
-    }
-}
-
-priv fn serve_loop(listener: std.os.Fd) needs { std.sys.Net } {
-    loop {
-        let conn = match (try std.sys.Net.accept(listener)) {
-            .Ok(fd) => fd,
-            .Err(_) => return,
-        }
-        handle_connection(conn)
-        std.sys.Net.close_quiet(move conn)
     }
 }
 
 /// Starts a local HTTP echo server on 127.0.0.1:`port` (port 0 picks a free port).
-pub fn run(port: u16) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
-    let addr = std.sys.SocketAddr.localhost(port)
-    let listener = match (try std.sys.Net.listen(addr, std.sys.ListenOptions {})) {
+pub fn run(port: u16) -> u8 needs { std.sys.Host } {
+    let listener = match (try http.listen(port)) {
         .Ok(fd) => fd,
         .Err(e) => {
             rcurl.common.errln("error: failed to listen on 127.0.0.1:$port: $e")
@@ -396,17 +154,33 @@ pub fn run(port: u16) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
         .Err(_) => port,
     }
     rcurl.common.outln("echo server listening on http://127.0.0.1:${bound_port}")
-    let cpu_width = std.tasks.Tasks.width()
-    let workers: u64 = if cpu_width == 0 { 1 } else { cpu_width }
-    scope {
-        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(workers)
-        for _ in 0..workers {
-            tasks.push_linear(fork { serve_loop(listener) })
+    let options: http.ServeOptions = http.ServeOptions {
+        config: http.Config {
+            max_body: 64 * 1024 * 1024,
+            max_head: 64 * 1024,
+            max_headers: 256,
+        },
+    }
+    let failed: Option<str> = try {
+        provide { EchoApp } {
+            http.serve_on(listener, options, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
         }
-        for t in move tasks {
-            std.tasks.Task.join_ok<()>(move t)
-        }
+        .None
+    } catch {
+        std.sys.IoError { kind, path } => .Some("${std.sys.io(kind, path)}"),
+        http.RouteConflict.Duplicate { .. }
+            | http.RouteConflict.AmbiguousParam { .. }
+            | http.RouteConflict.AmbiguousAffix { .. }
+            | http.RouteConflict.DuplicateRouteId { .. }
+            | http.RouteConflict.InvalidPattern { .. }
+            | http.RouteConflict.BacktrackLimitExceeded { .. } => .Some("invalid echo server route table"),
     }
     std.sys.Net.close_quiet(move listener)
-    0
+    match failed {
+        .Some(message) => {
+            rcurl.common.errln("error: echo server failed: $message")
+            1
+        }
+        .None => 0,
+    }
 }

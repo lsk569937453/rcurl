@@ -10,7 +10,12 @@ pub fn main() -> u8 {
         terminal.TermWakeCtlSys,
         http.DnsLookup,
         tls.Unaudited,
-        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        http.Client.Reactor(http.ClientReactorConfig {
+            allow_http: true,
+            allow_private_ips: true,
+            max_idle_per_host: 1024,
+            max_idle_total: 2048,
+        }),
         rcurl.interactive.WinConsoleInputSys,
     } {
         let args = std.os.args()

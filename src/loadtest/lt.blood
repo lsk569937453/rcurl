@@ -27,13 +27,33 @@ priv fn add_error(mut errors: Vec<ErrorStat>, message: str) {
     errors.push(ErrorStat { message: message.clone(), count: 1 })
 }
 
+/// Renders `err` without the duplicate `METHOD url:` prefix (the report already shows the URL)
+/// and turns known low-level transport failures into actionable messages.
+priv fn describe_failure(err: http.ClientError, method: http.Method, url: str) -> str {
+    let raw: str = err.describe()
+    let prefix: str = http.method_name(method).clone()
+    prefix.push(" ")
+    prefix.push(url)
+    prefix.push(": ")
+    let detail: str = if raw.starts_with(prefix) { raw[prefix.len()..].clone() } else { raw.clone() }
+    if detail.contains("Address already in use") {
+        return "connect: local TCP ephemeral ports exhausted (Address already in use); reduce concurrency or reuse connections"
+    }
+    if detail.contains("timed out") {
+        return "Request timeout"
+    }
+    detail
+}
+
 priv fn send_once(template: http.ClientRequest) -> Result<ResponseStat, str> needs { http.Client, std.sys.Clock } {
     let req = template.clone()
+    let method: http.Method = req.method
+    let url: str = req.url.clone()
     let timer = std.time.Timer.start()
     let result: Result<http.ClientResponse, str> = try {
         .Ok(http.Client.execute(req)?)
     } catch {
-        e => .Err("$e"),
+        e => .Err(describe_failure(e, method, url)),
     }
     let elapsed_ns: u64 = timer.elapsed_ns()
     match result {
@@ -48,14 +68,7 @@ priv fn send_once(template: http.ClientRequest) -> Result<ResponseStat, str> nee
                 content_length,
             })
         }
-        .Err(message) => {
-            let msg: str = if message.contains("timed out") {
-                "Request timeout"
-            } else {
-                message
-            }
-            .Err(msg)
-        }
+        .Err(message) => .Err(message),
     }
 }
 
@@ -121,17 +134,21 @@ pub fn quantile(sorted: [u64], p: u64) -> u64 {
 }
 
 priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, errors: Vec<ErrorStat>, total_bytes: u64) needs { std.sys.Stdio } {
-    if responses.len() == 0 {
-        rcurl.common.outln("No responses were recorded.")
-        if errors.len() > 0 {
-            rcurl.common.outln("")
-            rcurl.common.outln("Errors:")
-            for err in errors {
-                rcurl.common.outln("  [${err.count}] ${err.message}")
-            }
-        }
-        return
+    let error_count: u64 = 0
+    let i: u64 = 0
+    while i < errors.len() {
+        error_count += errors[i].count
+        i += 1
     }
+    let success_count: u64 = responses.len()
+    let total_requests: u64 = success_count + error_count
+    let duration_secs: f64 = duration_ns.to_f64() / 1_000_000_000.0
+    let failure_pct: f64 = if total_requests > 0 {
+        error_count.to_f64() * 100.0 / total_requests.to_f64()
+    } else {
+        0.0
+    }
+    let rps: f64 = if duration_secs > 0.0 { total_requests.to_f64() / duration_secs } else { 0.0 }
 
     let latencies: Vec<u64> = []
     let status_codes: Vec<(u16, u64)> = []
@@ -139,9 +156,9 @@ priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, 
     for resp in responses {
         latencies.push(resp.time_ns)
         sum += resp.time_ns
-        let found = for i in 0..status_codes.len() {
-            if status_codes[i].0 == resp.status {
-                status_codes[i].1 += 1
+        let found = for k in 0..status_codes.len() {
+            if status_codes[k].0 == resp.status {
+                status_codes[k].1 += 1
                 break true
             }
         } else { false }
@@ -153,42 +170,49 @@ priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, 
     status_codes.sort_by { a, b => a.0.cmp(b.0) }
 
     let n: u64 = latencies.len()
-    let duration_secs: f64 = duration_ns.to_f64() / 1_000_000_000.0
-    let total_requests: u64 = n
-    let min = latencies[0]
-    let max = latencies[n - 1]
-    let mean = sum / n
+    let min: u64 = if n > 0 { latencies[0] } else { 0 }
+    let max: u64 = if n > 0 { latencies[n - 1] } else { 0 }
+    let mean: u64 = if n > 0 { sum / n } else { 0 }
 
     rcurl.common.outln("")
     rcurl.common.outln("=== Load Test Results ===")
     rcurl.common.outln("URL: $url")
     rcurl.common.outln("Duration: ${std.text.fmt_f64_fixed(duration_secs, 2)}s")
-    rcurl.common.outln("Total Requests: ${total_requests}")
-    let rps: f64 = if duration_secs > 0.0 { total_requests.to_f64() / duration_secs } else { 0.0 }
+    rcurl.common.outln("Total Requests: ${total_requests} (${success_count} succeeded, ${error_count} failed)")
     rcurl.common.outln("Requests/sec: ${std.text.fmt_f64_fixed(rps, 2)}")
     rcurl.common.outln("Transfer: ${std.text.fmt_f64_fixed(total_bytes.to_f64() / 1048576.0, 2)} MB")
-    rcurl.common.outln("")
-    rcurl.common.outln("Latency:")
-    rcurl.common.outln("  Average: ${format_latency_ns(mean)}")
-    rcurl.common.outln("  Min:     ${format_latency_ns(min)}")
-    rcurl.common.outln("  Max:     ${format_latency_ns(max)}")
-    rcurl.common.outln("  P50:     ${format_latency_ns(quantile(latencies, 50))}")
-    rcurl.common.outln("  P90:     ${format_latency_ns(quantile(latencies, 90))}")
-    rcurl.common.outln("  P95:     ${format_latency_ns(quantile(latencies, 95))}")
-    rcurl.common.outln("  P99:     ${format_latency_ns(quantile(latencies, 99))}")
+    rcurl.common.outln("Success Rate: ${std.text.fmt_f64_fixed(100.0 - failure_pct, 1)}%")
 
-    rcurl.common.outln("")
-    rcurl.common.outln("Status Codes:")
-    for pair in status_codes {
-        let percent: f64 = pair.1.to_f64() * 100.0 / total_requests.to_f64()
-        rcurl.common.outln("  ${pair.0} ${status_description(pair.0)} - ${pair.1} (${std.text.fmt_f64_fixed(percent, 1)}%)")
+    if success_count == 0 {
+        rcurl.common.outln("")
+        rcurl.common.outln("No responses were recorded.")
+    } else {
+        rcurl.common.outln("")
+        rcurl.common.outln("Latency:")
+        rcurl.common.outln("  Average: ${format_latency_ns(mean)}")
+        rcurl.common.outln("  Min:     ${format_latency_ns(min)}")
+        rcurl.common.outln("  Max:     ${format_latency_ns(max)}")
+        rcurl.common.outln("  P50:     ${format_latency_ns(quantile(latencies, 50))}")
+        rcurl.common.outln("  P90:     ${format_latency_ns(quantile(latencies, 90))}")
+        rcurl.common.outln("  P95:     ${format_latency_ns(quantile(latencies, 95))}")
+        rcurl.common.outln("  P99:     ${format_latency_ns(quantile(latencies, 99))}")
+
+        rcurl.common.outln("")
+        rcurl.common.outln("Status Codes:")
+        for pair in status_codes {
+            let percent: f64 = pair.1.to_f64() * 100.0 / total_requests.to_f64()
+            rcurl.common.outln("  ${pair.0} ${status_description(pair.0)} - ${pair.1} (${std.text.fmt_f64_fixed(percent, 1)}%)")
+        }
     }
 
-    if errors.len() > 0 {
+    if error_count > 0 {
         rcurl.common.outln("")
-        rcurl.common.outln("Errors:")
-        for err in errors {
-            rcurl.common.outln("  [${err.count}] ${err.message}")
+        rcurl.common.outln("Errors (${error_count} total, ${std.text.fmt_f64_fixed(failure_pct, 1)}%):")
+        let j: u64 = 0
+        while j < errors.len() {
+            let percent: f64 = errors[j].count.to_f64() * 100.0 / total_requests.to_f64()
+            rcurl.common.outln("  [${errors[j].count}] ${errors[j].message} (${std.text.fmt_f64_fixed(percent, 1)}%)")
+            j += 1
         }
     }
 }
