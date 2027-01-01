@@ -85,6 +85,9 @@ formats are ported from the Rust implementation:
   HTTP(S) proxy environment variables) run through the native fallback in
   `src/http/external.blood`, which builds HTTP/1.1 requests over `rcurl.tlsnet` (plain TCP or
   TLS 1.3 via the vendored `tls` package) instead of shelling out to `curl`.
+- **Structured logging** – `-L/--log` wires Blood's native `std.Log` pipeline: the `log`
+  package's `log.File` sink appends JSONL debug records (target `rcurl`, structured fields) to
+  `logs/rcurl-YYYYMMDD.log` and creates the `logs/` directory on demand.
 - **History** – `~/.rcurl/rcurl.req` (pretty JSON), deduplicated newest-first, with the same
   canonical command reconstruction (including quote escaping and default-value elision).
 - **Interactive mode** – full-screen history picker built with the Blood `tui` package

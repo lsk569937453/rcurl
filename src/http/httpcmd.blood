@@ -290,28 +290,28 @@ pub fn proxy_applies(o: rcurl.cli.CliOptions, url: str) -> bool needs { std.sys.
 }
 
 /// Executes the HTTP request flow.
-pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.sys.Clock, http.Client, tls.Tls } {
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.sys.Clock, http.Client, tls.Tls, std.Log } {
     let url: str = match o.url {
         .Some(u) => u.clone(),
         .None => {
-            rcurl.log.debug(o.log_file, "http: missing URL")
+            std.Log.log(.Debug, rcurl.log.TARGET, "http: missing URL")
             rcurl.common.errln("URL is required")
             return 1
         }
     }
-    rcurl.log.debug_kv(o.log_file, "http.url", url)
+    std.Log.log(.Debug, rcurl.log.TARGET, "http request", [.Str("url", url)])
 
     let wants_info = o.tls_info || o.cert_info || o.tls_info_json || o.cert_info_json
     if wants_info && is_https(url) {
-        rcurl.log.debug(o.log_file, "http: delegating to tlsinfo")
+        std.Log.log(.Debug, rcurl.log.TARGET, "http: delegating to tlsinfo")
         return rcurl.tlsinfo.run(o)
     }
     if o.http2 || o.http2_prior_knowledge {
-        rcurl.log.debug(o.log_file, "http: HTTP/2 requested but unavailable, falling back to HTTP/1.1")
+        std.Log.log(.Debug, rcurl.log.TARGET, "http: HTTP/2 requested but unavailable, falling back to HTTP/1.1")
         rcurl.common.errln("[rcurl: warning] HTTP/2 is not available in this build; using HTTP/1.1")
     }
     if needs_external(o) || proxy_applies(o, url) {
-        rcurl.log.debug(o.log_file, "http: delegating to external curl backend")
+        std.Log.log(.Debug, rcurl.log.TARGET, "http: delegating to external curl backend")
         return rcurl.external.run(o)
     }
 
@@ -320,31 +320,36 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
 
     while count < MAX_REDIRECTS {
         let https = is_https(url)
-        rcurl.log.debug_kv(o.log_file, "http.request_url", url)
-        rcurl.log.debug_kv(o.log_file, "http.https", "$https")
+        std.Log.log(.Debug, rcurl.log.TARGET, "http request attempt", [
+            .Str("url", url),
+            .Bool("https", https),
+        ])
         let req: http.ClientRequest = match build_request(o, url) {
             .Ok(r) => r,
             .Err(msg) => {
-                rcurl.log.debug_kv(o.log_file, "http.build_error", msg)
+                std.Log.log(.Debug, rcurl.log.TARGET, "http build failed", [.Str("error", msg)])
                 rcurl.common.errln("An error occurred:\n$msg")
                 return 1
             }
         }
-        rcurl.log.debug(o.log_file, "http: request built")
+        std.Log.log(.Debug, rcurl.log.TARGET, "http: request built")
         if o.verbosity >= 1 {
             log_request(req, o)
         }
 
         let execute_timer = std.time.Timer.start()
         let resp: http.ClientResponse = try { http.Client.execute(req)? } catch { e => {
-            rcurl.log.debug_kv(o.log_file, "http.execute_error", "$e")
+            let detail = "$e"
+            std.Log.log(.Debug, rcurl.log.TARGET, "http execute failed", [.Str("error", detail)])
             rcurl.common.errln("An error occurred:\n$e")
             return 1
         } }
         let elapsed_ms: u64 = execute_timer.elapsed_ms()
         let total_ms: u64 = start.elapsed_ms()
-        rcurl.log.debug_kv(o.log_file, "http.status", "${resp.status}")
-        rcurl.log.debug_kv(o.log_file, "http.elapsed_ms", "$elapsed_ms")
+        std.Log.log(.Debug, rcurl.log.TARGET, "http response", [
+            .Uint("status", resp.status.to_u64()),
+            .Uint("elapsed_ms", elapsed_ms),
+        ])
 
         if o.verbosity >= 1 {
             log_response(resp, https)

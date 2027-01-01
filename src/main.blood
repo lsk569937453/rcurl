@@ -1,5 +1,54 @@
 namespace rcurl
 
+priv fn run_command(parsed: rcurl.cli.CliOptions, args: Vec<str>) -> u8 needs {
+    std.sys.Host,
+    std.Log,
+    std.tasks.Tasks,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    http.Client,
+    tls.Tls,
+    rcurl.interactive.WinConsoleInputSys,
+} {
+    if parsed.log {
+        std.Log.log(.Debug, rcurl.log.TARGET, "log enabled", [.Str("path", rcurl.log.daily_path())])
+        let raw: Vec<str> = []
+        for a in args {
+            raw.push(a.clone())
+        }
+        std.Log.log(.Debug, rcurl.log.TARGET, "argv", [.Str("argv", rcurl.common.join(raw, " "))])
+    }
+    if parsed.show_help {
+        std.Log.log(.Debug, rcurl.log.TARGET, "showing help")
+        rcurl.common.out(rcurl.cli.HELP)
+        return rcurl.cli.EXIT_OK
+    }
+    if parsed.show_version {
+        std.Log.log(.Debug, rcurl.log.TARGET, "showing version")
+        rcurl.common.out("rcurl ${rcurl.cli.VERSION}\n")
+        return rcurl.cli.EXIT_OK
+    }
+    if parsed.url is .None && parsed.quick is .None {
+        std.Log.log(.Debug, rcurl.log.TARGET, "entering interactive mode")
+        return rcurl.interactive.run(parsed)
+    }
+    let command = rcurl.history.command_from_cli(parsed)
+    std.Log.log(.Debug, rcurl.log.TARGET, "command", [.Str("command", command)])
+    match rcurl.history.save_request(command) {
+        .Ok(_) => std.Log.log(.Debug, rcurl.log.TARGET, "history saved"),
+        .Err(message) => {
+            std.Log.log(.Debug, rcurl.log.TARGET, "history save failed", [.Str("error", message)])
+            rcurl.common.errln("Warning: Failed to save request history: $message")
+        },
+    }
+    std.Log.log(.Debug, rcurl.log.TARGET, "dispatching command")
+    let code = rcurl.dispatch.run(parsed)
+    std.Log.log(.Debug, rcurl.log.TARGET, "exited", [.Uint("exit_code", code.to_u64())])
+    code
+}
+
 pub fn main() -> u8 {
     provide {
         std.sys.Host,
@@ -17,47 +66,28 @@ pub fn main() -> u8 {
             max_idle_total: 2048,
         }),
         rcurl.interactive.WinConsoleInputSys,
+        std.Log.Null,
     } {
         let args = std.os.args()
         let parsed = rcurl.cli.parse(args) catch { e => {
             rcurl.common.errln("error: ${e.message}")
-            return 2
+            return rcurl.cli.EXIT_USAGE
         } }
         if parsed.log {
-            parsed.log_file = rcurl.log.init_file()
-            rcurl.log.debug(parsed.log_file, "log enabled")
-            let raw: Vec<str> = []
-            for a in args {
-                raw.push(a.clone())
+            let cfg = rcurl.log.file_config()
+            let outcome: Result<u8, std.sys.IoError> = try {
+                provide { log.File(move cfg) } {
+                    run_command(parsed, args)
+                }
             }
-            rcurl.log.debug_kv(parsed.log_file, "argv", rcurl.common.join(raw, " "))
+            match outcome {
+                .Ok(code) => return code,
+                .Err(err) => {
+                    rcurl.common.errln("Warning: Failed to initialize log file: ${err}")
+                    return run_command(parsed, args)
+                },
+            }
         }
-        if parsed.show_help {
-            rcurl.log.debug(parsed.log_file, "showing help")
-            rcurl.common.out(rcurl.cli.HELP)
-            return 0
-        }
-        if parsed.show_version {
-            rcurl.log.debug(parsed.log_file, "showing version")
-            rcurl.common.out("rcurl ${rcurl.cli.VERSION}\n")
-            return 0
-        }
-        if parsed.url is .None && parsed.quick is .None {
-            rcurl.log.debug(parsed.log_file, "entering interactive mode")
-            return rcurl.interactive.run(parsed)
-        }
-        let command = rcurl.history.command_from_cli(parsed)
-        rcurl.log.debug_kv(parsed.log_file, "command", command)
-        match rcurl.history.save_request(command) {
-            .Ok(_) => rcurl.log.debug(parsed.log_file, "history saved"),
-            .Err(message) => {
-                rcurl.log.debug_kv(parsed.log_file, "history_save_error", message)
-                rcurl.common.errln("Warning: Failed to save request history: $message")
-            },
-        }
-        rcurl.log.debug(parsed.log_file, "dispatching command")
-        let code = rcurl.dispatch.run(parsed)
-        rcurl.log.debug_kv(parsed.log_file, "exit_code", "$code")
-        code
+        run_command(parsed, args)
     }
 }

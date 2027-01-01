@@ -5,7 +5,12 @@ pub const DEFAULT_PULL_JOBS: u16 = 4
 pub const DEFAULT_ECHO_PORT: u16 = 8791
 pub const MAX_REDIRECTS: u8 = 10
 
-/// A command line parse failure, reported with exit code 2.
+/// Process exit statuses returned by `rcurl`.
+pub const EXIT_OK: u8 = 0
+pub const EXIT_ERROR: u8 = 1
+pub const EXIT_USAGE: u8 = 2
+
+/// A command line parse failure, reported with exit code `EXIT_USAGE`.
 pub struct CliError {
     pub message: str,
 }
@@ -62,7 +67,6 @@ pub struct CliOptions {
     pub tls_info_json: bool = false
     pub cert_info_json: bool = false
     pub log: bool = false
-    pub log_file: Option<str> = .None
     pub quick: Option<QuickCommand> = .None
     pub show_help: bool = false
     pub show_version: bool = false

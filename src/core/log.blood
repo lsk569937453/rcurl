@@ -5,6 +5,9 @@ pub fn default_dir() -> str {
     "logs"
 }
 
+/// Target name used for structured log events.
+pub const TARGET: str = "rcurl"
+
 /// Converts epoch nanoseconds to a UTC+8 (Beijing time) DateTime.
 priv fn beijing_dt(ns: i64) -> std.time.DateTime {
     std.time.at_offset(std.time.Timestamp { ns }, 8 * 3600)
@@ -15,86 +18,17 @@ priv fn date_stamp() -> str needs { std.sys.Clock } {
     std.time.format_civil(beijing_dt(ts.ns), "%Y%m%d")
 }
 
-/// UTC+8 wall-clock line in the style `Wed Dec 30 15:32:50 2026`.
-pub fn beijing_time_line(ts: std.time.Timestamp) -> str {
-    std.time.format_civil(beijing_dt(ts.ns), "%a %b %d %H:%M:%S %Y")
-}
-
-/// UTC+8 timestamp for debug lines, e.g. `2026-12-30 15:32:50.536`.
-priv fn beijing_stamp(ns: i64) -> str {
-    let dt = beijing_dt(ns)
-    let out = std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S.")
-    let ms: u64 = dt.time.nano.to_u64() / 1_000_000
-    std.text.push_u64_pad_start(mut out, ms, 3, std.text.Char(48u32))
-    out
-}
-
-/// Creates the logs directory and the daily log file if needed.
-/// Returns the log file path on success.
-pub fn init_file() -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
-    let dir = default_dir()
-    let present = match (try std.sys.Fs.exists(dir)) {
-        .Ok(present) => present,
-        .Err(_) => false,
-    }
-    if !present {
-        let ok = (try std.sys.Fs.make_dir_all(dir))
-        match ok {
-            .Ok(_) => (),
-            .Err(_) => return .None,
-        }
-    }
+/// Path of today's debug log file, e.g. `logs/rcurl-20270101.log`.
+pub fn daily_path() -> str needs { std.sys.Clock } {
     let name = "rcurl-${date_stamp()}.log"
-    let path = std.path.join(dir, name)
-    let exists = match (try std.sys.Fs.exists(path)) {
-        .Ok(exists) => exists,
-        .Err(_) => false,
-    }
-    if !exists {
-        let header = "# rcurl debug log\n"
-        let bytes: Vec<u8> = std.bytes.of_str(header)
-        match (try std.sys.Fs.write(path, bytes)) {
-            .Ok(_) => (),
-            .Err(_) => return .None,
-        }
-    }
-    let sep = "\n# --- session start: ${beijing_time_line(std.sys.Clock.wall())} (UTC+8) ---\n"
-    let old_opt: Option<str> = try std.sys.Fs.read_text(path)
-    let old = match old_opt {
-        .Some(old) => old,
-        .None => return .None,
-    }
-    let all = "$old$sep"
-    let bytes: Vec<u8> = std.bytes.of_str(all)
-    match (try std.sys.Fs.write(path, bytes)) {
-        .Ok(_) => .Some(path),
-        .Err(_) => .None,
-    }
+    std.path.join(default_dir(), name)
 }
 
-/// Appends one debug line to the log file when logging is enabled.
-pub fn debug(path_opt: Option<str>, msg: str) needs { std.sys.Fs, std.sys.Clock } {
-    match path_opt {
-        .None => (),
-        .Some(path) => {
-            let ts = std.sys.Clock.wall()
-            let line = "[${beijing_stamp(ts.ns)}] DEBUG ${msg}\n"
-            let old_opt: Option<str> = try std.sys.Fs.read_text(path)
-            let old = match old_opt {
-                .Some(old) => old,
-                .None => return,
-            }
-            let all = "$old$line"
-            let bytes: Vec<u8> = std.bytes.of_str(all)
-            match (try std.sys.Fs.write(path, bytes)) {
-                .Ok(_) => (),
-                .Err(_) => return,
-            }
-        },
+/// Native `log.File` sink configuration for the daily log file.
+pub fn file_config() -> log.File.Config needs { std.sys.Clock } {
+    log.File.Config {
+        path: daily_path(),
+        min_level: .Debug,
+        create_parent_dir: true,
     }
-}
-
-/// Logs a key/value debug field.
-pub fn debug_kv(path_opt: Option<str>, key: str, value: str) needs { std.sys.Fs, std.sys.Clock } {
-    debug(path_opt, "$key=$value")
 }
