@@ -21,13 +21,11 @@ priv fn run_command(parsed: rcurl.cli.CliOptions, args: Vec<str>) -> u8 needs {
         std.Log.log(.Debug, rcurl.log.TARGET, "argv", [.Str("argv", rcurl.common.join(raw, " "))])
     }
     if parsed.show_help {
-        std.Log.log(.Debug, rcurl.log.TARGET, "showing help")
-        rcurl.common.out(rcurl.cli.HELP)
+        std.Log.log(.Info, rcurl.log.TARGET, rcurl.cli.HELP)
         return rcurl.cli.EXIT_OK
     }
     if parsed.show_version {
-        std.Log.log(.Debug, rcurl.log.TARGET, "showing version")
-        rcurl.common.out("rcurl ${rcurl.cli.VERSION}\n")
+        std.Log.log(.Info, rcurl.log.TARGET, "rcurl ${rcurl.cli.VERSION}\n")
         return rcurl.cli.EXIT_OK
     }
     if parsed.url is .None && parsed.quick is .None {
@@ -39,8 +37,7 @@ priv fn run_command(parsed: rcurl.cli.CliOptions, args: Vec<str>) -> u8 needs {
     match rcurl.history.save_request(command) {
         .Ok(_) => std.Log.log(.Debug, rcurl.log.TARGET, "history saved"),
         .Err(message) => {
-            std.Log.log(.Debug, rcurl.log.TARGET, "history save failed", [.Str("error", message)])
-            rcurl.common.errln("Warning: Failed to save request history: $message")
+            std.Log.log(.Warn, rcurl.log.TARGET, "Warning: Failed to save request history: $message\n")
         },
     }
     std.Log.log(.Debug, rcurl.log.TARGET, "dispatching command")
@@ -67,10 +64,12 @@ pub fn main() -> u8 {
         }),
         rcurl.interactive.WinConsoleInputSys,
         std.Log.Null,
+        rcurl.log.Console(),
     } {
         let args = std.os.args()
         let parsed = rcurl.cli.parse(args) catch { e => {
-            rcurl.common.errln("error: ${e.message}")
+            let message = "error: ${e.message}\n"
+            std.Log.log(.Error, rcurl.log.TARGET, message)
             return rcurl.cli.EXIT_USAGE
         } }
         if parsed.log {
@@ -83,7 +82,8 @@ pub fn main() -> u8 {
             match outcome {
                 .Ok(code) => return code,
                 .Err(err) => {
-                    rcurl.common.errln("Warning: Failed to initialize log file: ${err}")
+                    let warning = "Warning: Failed to initialize log file: ${err}\n"
+                    std.Log.log(.Warn, rcurl.log.TARGET, warning)
                     return run_command(parsed, args)
                 },
             }

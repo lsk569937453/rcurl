@@ -32,3 +32,39 @@ pub fn file_config() -> log.File.Config needs { std.sys.Clock } {
         create_parent_dir: true,
     }
 }
+
+priv fn console_write(level: std.log.Level, msg: str) needs { std.sys.Stdio } {
+    if level is .Warn || level is .Error {
+        match (try std.sys.Stdio.write_err_bytes(msg)) {
+            .Ok(_) => (),
+            .Err(_) => (),
+        }
+    } else {
+        match (try std.sys.Stdio.write_out(msg)) {
+            .Ok(_) => (),
+            .Err(_) => (),
+        }
+    }
+}
+
+/// Console sink for `std.Log`: prints `Info` and above events as raw message text
+/// (stdout for `Info`, stderr for `Warn`/`Error`) and forwards every event to the
+/// inner `std.Log` layer (e.g. `log.File` when `--log` is enabled).
+pub layer Console(): std.Log needs { std.Log, std.sys.Stdio } {
+    @inline
+    fn enabled(level: std.log.Level, target: str) -> bool {
+        log.level_at_least(level, .Info) || std.Log.enabled(level, target)
+    }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        if log.level_at_least(level, .Info) {
+            console_write(level, msg)
+        }
+        std.Log.emit(level, target, ctx, msg, fields)
+    }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        std.Log.begin_span(level, target, parent, name, fields)
+    }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        std.Log.end_span(move open, status, fields)
+    }
+}
