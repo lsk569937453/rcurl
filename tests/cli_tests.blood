@@ -62,6 +62,29 @@ test "lt options parse durations and reject conflicts" {
     assert bad_url
 }
 
+test "echo command parses default and explicit port" {
+    let def = rcurl.cli.parse(["echo"])?
+    match def.quick {
+        .Some(rcurl.cli.QuickCommand.Echo { port }) => assert port == 8791,
+        _ => assert false,
+    }
+    let custom = rcurl.cli.parse(["echo", "9000"])?
+    match custom.quick {
+        .Some(rcurl.cli.QuickCommand.Echo { port }) => assert port == 9000,
+        _ => assert false,
+    }
+    let bad = match (try rcurl.cli.parse(["echo", "70000"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert bad
+    let extra = match (try rcurl.cli.parse(["echo", "9000", "x"])) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert extra
+}
+
 test "port and clean options parse" {
     let port = rcurl.cli.parse(["port", "3000", "--kill"])?
     match port.quick {

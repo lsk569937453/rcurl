@@ -92,6 +92,19 @@ test "pull classification and arguments" {
     assert rcurl.pullcmd.captured_output_text("", "only stderr") == "only stderr"
 }
 
+test "echo server builds JSON echo bodies" {
+    let headers: Vec<(str, str)> = []
+    headers.push(("X-Test", "a\"b\\c\n"))
+    let body = std.bytes.of_str("hi\nthere")
+    let json = rcurl.echocmd.build_echo_json("POST", "/echo?x=1", headers, body.view_of())
+    assert json == "{\n  \"method\": \"POST\",\n  \"path\": \"/echo?x=1\",\n  \"headers\": {\n    \"X-Test\": \"a\\\"b\\\\c\\n\"\n  },\n  \"body\": \"hi\\nthere\"\n}\n"
+
+    let none: Vec<(str, str)> = []
+    let binary: Vec<u8> = [0u8, 255u8].to_vec()
+    let empty = rcurl.echocmd.build_echo_json("GET", "/", none, binary.view_of())
+    assert empty == "{\n  \"method\": \"GET\",\n  \"path\": \"/\",\n  \"headers\": {},\n  \"body\": \"00ff\"\n}\n"
+}
+
 test "git statistics helpers" {
     assert rcurl.gitstats.contains_str_list(["a", "b"], "b")
     assert !rcurl.gitstats.contains_str_list(["a", "b"], "c")

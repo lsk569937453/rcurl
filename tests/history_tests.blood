@@ -9,6 +9,10 @@ test "history command reconstruction mirrors rcurl" {
     assert rcurl.history.command_from_cli(pull) == "rcurl pull kw . --dry-run"
     let pull8 = rcurl.cli.parse(["pull", "kw", ".", "-j", "8"])?
     assert rcurl.history.command_from_cli(pull8) == "rcurl pull kw . -j 8"
+    let echo_def = rcurl.cli.parse(["echo"])?
+    assert rcurl.history.command_from_cli(echo_def) == "rcurl echo"
+    let echo_custom = rcurl.cli.parse(["echo", "9000"])?
+    assert rcurl.history.command_from_cli(echo_custom) == "rcurl echo 9000"
 }
 
 test "history display truncates around the middle" {

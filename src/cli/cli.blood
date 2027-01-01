@@ -2,6 +2,7 @@ namespace rcurl.cli
 
 pub const VERSION: str = "0.0.36"
 pub const DEFAULT_PULL_JOBS: u16 = 4
+pub const DEFAULT_ECHO_PORT: u16 = 8791
 pub const MAX_REDIRECTS: u8 = 10
 
 /// A command line parse failure, reported with exit code 2.
@@ -30,6 +31,7 @@ pub enum QuickCommand {
     }
     Clean { target: str, yes: bool }
     Pull { keyword: str, target: str, dry_run: bool, jobs: u16 }
+    Echo { port: u16 }
 }
 
 /// Parsed command line options for the HTTP request mode and shared global options.
@@ -77,6 +79,7 @@ Commands:
   count, c [target]                Count lines of code in a directory
   git, g [target]                  Git statistics report (HTML) for a repository
   telnet, t <host> <port>          Telnet to a host and port
+  echo [port]                      Start a local HTTP echo server (default port: 8791)
   ns <domain>                      DNS lookup (like dig)
   whois, w <target>                WHOIS lookup for domain registration information
   port, l [port] [--kill]          List listening ports or find/kill process by port
@@ -145,6 +148,8 @@ Examples:
   rcurl count .                               # Count lines of code
   rcurl git .                                 # Git statistics HTML report
   rcurl telnet example.com 80                 # Telnet to host:port
+  rcurl echo                                  # Start HTTP echo server on 127.0.0.1:8791
+  rcurl echo 8080                             # Start HTTP echo server on port 8080
   rcurl ns google.com                         # DNS lookup (like dig)
   rcurl whois google.com                      # WHOIS lookup
   rcurl port                                  # List all listening ports
@@ -161,7 +166,7 @@ Project home: https://github.com/lsk569937453/rcurl
 pub fn quick_name(name: str) -> bool {
     match name {
         "ping" | "p" | "disk" | "d" | "count" | "c" | "git" | "g" | "telnet" | "t"
-        | "ns" | "whois" | "w" | "port" | "l" | "lt" | "clean" | "cl" | "pull" | "pl" => true,
+        | "echo" | "ns" | "whois" | "w" | "port" | "l" | "lt" | "clean" | "cl" | "pull" | "pl" => true,
         _ => false,
     }
 }
@@ -700,6 +705,14 @@ priv fn parse_quick(kind: str, args: [str], start: u64, move o: CliOptions) -> C
         }
         let port: u16 = parse_u16_value(pos[1], "<PORT>")?
         o.quick = .Some(QuickCommand.Telnet { host: pos[0].clone(), port })
+        return o
+    }
+    if kind == "echo" {
+        if npos > 1 {
+            fail CliError { message: "unexpected argument '${pos[1]}' found" }
+        }
+        let port: u16 = if npos == 0 { DEFAULT_ECHO_PORT } else { parse_u16_value(pos[0], "<PORT>")? }
+        o.quick = .Some(QuickCommand.Echo { port })
         return o
     }
     if kind == "ns" {

@@ -28,7 +28,7 @@
 │  ├─ core/                 # shared helpers: formatting, paths, TCP connect/IO, TLS stream, proxy
 │  ├─ history/              # history storage and command reconstruction
 │  ├─ http/                 # HTTP/HTTPS flow, native fallback client, TLS/cert info
-│  ├─ network/              # ping, dns, whois, port, telnet, ftp
+│  ├─ network/              # ping, dns, whois, port, telnet, ftp, echo server
 │  ├─ git/                  # git statistics (report + embedded HTML template), pull
 │  ├─ fs/                   # disk, count, clean
 │  └─ loadtest/             # lt load testing
@@ -62,6 +62,7 @@ or run `scripts/build-blood.ps1` which does the same and also adds the SDK toolc
 The binary is written to `dist/rcurl.exe`. Example smoke run:
 
 ```powershell
+./dist/rcurl.exe echo 8791
 ./dist/rcurl.exe http://127.0.0.1:8791/hello
 ./dist/rcurl.exe -X POST -d 'a=1' http://127.0.0.1:8791/echo
 ./dist/rcurl.exe port
@@ -91,8 +92,16 @@ formats are ported from the Rust implementation:
   terminal it falls back to a numbered list. On Windows the confirmed command is injected into
   the console input buffer as key events so the shell (PowerShell/PSReadLine or cmd) echoes it
   at the prompt for editing/execution; elsewhere (or if injection fails) it is printed instead.
-- **ping / disk / count / clean / whois / ns / port / lt / git / pull / telnet / ftp** –
+- **ping / disk / count / clean / whois / ns / port / lt / git / pull / telnet / ftp / echo** –
   all quick commands and aliases (`p`, `d`, `c`, `g`, `t`, `w`, `l`, `cl`, `pl`).
+- **`echo`** – starts a local HTTP echo server on `127.0.0.1` (`rcurl echo [port]`, default
+  8791, port 0 picks a free port). It is implemented directly in Blood on `std.sys.Net`
+  (`listen`/`accept`/`recv_upto`/`send`) with a scoped task pool whose worker count follows the
+  runtime CPU width (`std.tasks.Tasks.width()`), without spawning any external server process. It mirrors `tools/echo_server.py`: `/hello`,
+  `/redirect`, `/status/404`, `/binary`, `/download` and `/upload` have fixed responses, and any
+  other path returns a JSON document with `method`, `path`, `headers` and `body` (UTF-8 text or
+  lowercase hex when the body is binary). Request bodies support `Content-Length`, chunked
+  transfer coding and `Expect: 100-continue`; responses send `Connection: close`.
 - **`lt`** – request-count and duration modes, concurrent workers (one task per worker via
   `scope`/`fork`), per-request timeout (ClientFetch phase timeouts), latency min/max/avg and
   P50/P90/P95/P99, status-code and deduplicated error tables.

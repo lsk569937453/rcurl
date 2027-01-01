@@ -69,6 +69,12 @@ pub fn command_from_cli(cli: rcurl.cli.CliOptions) -> str {
         .Some(rcurl.cli.QuickCommand.Count { target }) => return "rcurl c $target",
         .Some(rcurl.cli.QuickCommand.Git { target }) => return "rcurl g $target",
         .Some(rcurl.cli.QuickCommand.Telnet { host, port }) => return "rcurl t $host $port",
+        .Some(rcurl.cli.QuickCommand.Echo { port }) => {
+            if port == rcurl.cli.DEFAULT_ECHO_PORT {
+                return "rcurl echo"
+            }
+            return "rcurl echo $port"
+        }
         .Some(rcurl.cli.QuickCommand.Ns { domain }) => return "rcurl ns $domain",
         .Some(rcurl.cli.QuickCommand.Whois { target }) => return "rcurl w $target",
         .Some(rcurl.cli.QuickCommand.Port { port, kill }) => {

@@ -48,6 +48,11 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
             rcurl.log.debug_kv(o.log_file, "port", "$port")
             rcurl.telnetcmd.run(host, port)
         }
+        .Some(rcurl.cli.QuickCommand.Echo { port }) => {
+            rcurl.log.debug_kv(o.log_file, "dispatch", "echo")
+            rcurl.log.debug_kv(o.log_file, "port", "$port")
+            rcurl.echocmd.run(port)
+        }
         .Some(rcurl.cli.QuickCommand.Ns { domain }) => {
             rcurl.log.debug_kv(o.log_file, "dispatch", "ns")
             rcurl.log.debug_kv(o.log_file, "domain", domain)
