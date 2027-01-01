@@ -144,12 +144,12 @@ priv layer EchoApp: http.App {
 priv fn echo_bind_addr() -> Result<u32, str> needs { std.sys.Env } {
     let raw: str = match std.sys.Env.var("RCURL_ECHO_BIND") {
         .Some(value) => value,
-        .None => "0.0.0.0".clone(),
+        .None => "0.0.0.0",
     }
     let parsed: Option<u32> = try {
         .Some(std.sys.Ipv4Addr.parse(raw)?.bits())
     } catch {
-        _ => .None,
+        std.Malformed { .. } => .None,
     }
     match parsed {
         .Some(bits) => .Ok(bits),
