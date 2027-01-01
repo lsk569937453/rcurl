@@ -1,0 +1,271 @@
+namespace rcurl.ltprobe
+
+/// One fresh-connection probe: DNS lookup, TCP connect and (for HTTPS) TLS handshake.
+/// `dns_ns` is `None` for IP-literal hosts; `tls_ns` is `None` for plain HTTP.
+@derive(Copy)
+pub struct ConnectSample {
+    pub dns_ns: Option<u64>,
+    pub tcp_ns: u64,
+    pub tls_ns: Option<u64>,
+}
+
+/// Average/min/max over a small set of connection-phase samples.
+@derive(Copy)
+pub struct PhaseSummary {
+    pub samples: u64,
+    pub avg_ns: u64,
+    pub min_ns: u64,
+    pub max_ns: u64,
+}
+
+/// Distribution of one per-request response phase (TTFB or download).
+@derive(Copy)
+pub struct RequestPhaseStats {
+    pub avg_ns: u64,
+    pub min_ns: u64,
+    pub max_ns: u64,
+    pub p50_ns: u64,
+    pub p90_ns: u64,
+    pub p95_ns: u64,
+    pub p99_ns: u64,
+}
+
+/// Result of all pre-load connection probes plus a short failure note when any probe failed.
+pub struct ConnectSummary {
+    pub probes: u64,
+    pub host_is_ip: bool,
+    pub https: bool,
+    pub dns: Option<PhaseSummary>,
+    pub tcp: Option<PhaseSummary>,
+    pub tls: Option<PhaseSummary>,
+    pub note: Option<str>,
+}
+
+pub fn format_ns(ns: u64) -> str {
+    if ns >= 1_000_000_000 {
+        "${std.text.fmt_f64_fixed(ns.to_f64() / 1_000_000_000.0, 2)} s"
+    } else if ns >= 1_000_000 {
+        "${std.text.fmt_f64_fixed(ns.to_f64() / 1_000_000.0, 2)} ms"
+    } else if ns >= 1000 {
+        "${std.text.fmt_f64_fixed(ns.to_f64() / 1000.0, 2)} µs"
+    } else {
+        "${ns} ns"
+    }
+}
+
+/// Summarizes raw phase samples; `None` when there are no samples.
+pub fn summarize(samples: [u64]) -> Option<PhaseSummary> {
+    let n: u64 = samples.len()
+    if n == 0 {
+        return .None
+    }
+    let sum: u64 = 0
+    let min: u64 = samples[0]
+    let max: u64 = samples[0]
+    let i: u64 = 0
+    while i < n {
+        let v: u64 = samples[i]
+        sum += v
+        if v < min {
+            min = v
+        }
+        if v > max {
+            max = v
+        }
+        i += 1
+    }
+    .Some(PhaseSummary {
+        samples: n,
+        avg_ns: sum / n,
+        min_ns: min,
+        max_ns: max,
+    })
+}
+
+pub fn empty_summary(note: str) -> ConnectSummary {
+    ConnectSummary {
+        probes: 0,
+        host_is_ip: false,
+        https: false,
+        dns: .None,
+        tcp: .None,
+        tls: .None,
+        note: .Some(note.clone()),
+    }
+}
+
+priv fn probe_once(host: str, port: u16, https: bool, timeout_ms: u64) -> Result<ConnectSample, str>
+    needs { std.sys.Dns, std.sys.Net, std.sys.TlsRoots, std.sys.Host, std.sys.Clock, tls.Tls } {
+    let literal: Option<std.sys.SocketAddr> = match (try std.sys.SocketAddr.parse_ip(host, port)) {
+        .Ok(a) => .Some(a),
+        .Err(_) => .None,
+    }
+    let dns_ns: Option<u64> = .None
+    let addrs: Vec<std.sys.SocketAddr> = []
+    match literal {
+        .Some(a) => addrs.push(a),
+        .None => {
+            let dns_timer = std.time.Timer.start()
+            let hosts: Vec<str> = std.sys.Dns.resolve(host) catch {
+                e => return .Err("DNS lookup failed: $e")
+            }
+            dns_ns = .Some(dns_timer.elapsed_ns())
+            if hosts.len() == 0 {
+                return .Err("DNS lookup returned no addresses for $host")
+            }
+            let resolved = std.sys.SocketAddr.from_dns(hosts, port) catch {
+                e => return .Err("bad address for $host: $e")
+            }
+            for addr in resolved {
+                addrs.push(addr)
+            }
+        },
+    }
+    if addrs.len() == 0 {
+        return .Err("no address for $host")
+    }
+    let secs: i64 = (timeout_ms / 1000).to_i64()
+    let nanos: i64 = ((timeout_ms % 1000) * 1_000_000).to_i64()
+    let ts = std.os.Timespec { sec: secs, nsec: nanos }
+    let tcp_timer = std.time.Timer.start()
+    let fd = std.sys.Net.connect(addrs[0], .Some(ts)) catch {
+        e => return .Err("connect to $host:$port failed: $e")
+    }
+    let tcp_ns: u64 = tcp_timer.elapsed_ns()
+    let tls_ns: Option<u64> = .None
+    if https {
+        let roots: tls.TrustStore = match rcurl.tlsnet.system_roots() {
+            .Ok(r) => r,
+            .Err(e) => {
+                std.sys.Net.close_quiet(move fd)
+                return .Err(e)
+            },
+        }
+        let alpn: Vec<str> = []
+        alpn.push("http/1.1")
+        let tls_timer = std.time.Timer.start()
+        let conn = match rcurl.tlsnet.wrap_tls(move fd, host, roots, alpn) {
+            .Ok(c) => c,
+            .Err(e) => return .Err("TLS handshake failed: $e"),
+        }
+        tls_ns = .Some(tls_timer.elapsed_ns())
+        rcurl.tlsnet.close(conn)
+    } else {
+        std.sys.Net.close_quiet(move fd)
+    }
+    .Ok(ConnectSample { dns_ns, tcp_ns, tls_ns })
+}
+
+/// Runs `count` fresh-connection probes before the load starts. Probe failures are recorded in
+/// `note` and never abort the load test.
+pub fn run_probes(host: str, port: u16, https: bool, timeout_ms: u64, count: u64) -> ConnectSummary
+    needs { std.sys.Dns, std.sys.Net, std.sys.TlsRoots, std.sys.Host, std.sys.Clock, tls.Tls } {
+    let host_is_ip: bool = match (try std.sys.SocketAddr.parse_ip(host, port)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    let dns_samples: Vec<u64> = []
+    let tcp_samples: Vec<u64> = []
+    let tls_samples: Vec<u64> = []
+    let failures: u64 = 0
+    let last_error: Option<str> = .None
+    for _ in 0..count {
+        match probe_once(host, port, https, timeout_ms) {
+            .Ok(sample) => {
+                match sample.dns_ns {
+                    .Some(v) => dns_samples.push(v),
+                    .None => (),
+                }
+                tcp_samples.push(sample.tcp_ns)
+                match sample.tls_ns {
+                    .Some(v) => tls_samples.push(v),
+                    .None => (),
+                }
+            },
+            .Err(message) => {
+                failures += 1
+                last_error = .Some(message)
+            },
+        }
+    }
+    let note: Option<str> = if failures > 0 {
+        match last_error {
+            .Some(message) => .Some("$failures/$count probes failed, last error: $message"),
+            .None => .Some("$failures/$count probes failed"),
+        }
+    } else {
+        .None
+    }
+    ConnectSummary {
+        probes: count,
+        host_is_ip,
+        https,
+        dns: summarize(dns_samples),
+        tcp: summarize(tcp_samples),
+        tls: summarize(tls_samples),
+        note,
+    }
+}
+
+priv fn phase_line(label: str, summary: Option<PhaseSummary>, missing: str) -> str {
+    let name: str = rcurl.common.pad_right("${label}:", 16)
+    match summary {
+        .Some(p) => {
+            let avg: str = format_ns(p.avg_ns)
+            let min: str = format_ns(p.min_ns)
+            let max: str = format_ns(p.max_ns)
+            "    ${name}avg ${avg}  (min ${min}, max ${max}, n=${p.samples})\n"
+        },
+        .None => "    ${name}${missing}\n",
+    }
+}
+
+priv fn request_line(label: str, p: RequestPhaseStats) -> str {
+    let name: str = rcurl.common.pad_right("${label}:", 12)
+    let avg: str = format_ns(p.avg_ns)
+    let min: str = format_ns(p.min_ns)
+    let max: str = format_ns(p.max_ns)
+    let p50: str = format_ns(p.p50_ns)
+    let p90: str = format_ns(p.p90_ns)
+    let p95: str = format_ns(p.p95_ns)
+    let p99: str = format_ns(p.p99_ns)
+    "    ${name}Average ${avg}  Min ${min}  Max ${max}  P50 ${p50}  P90 ${p90}  P95 ${p95}  P99 ${p99}\n"
+}
+
+/// Renders the appended `Timing Breakdown` section. Connection setup figures come from the
+/// pre-load fresh-connection probes; TTFB/download figures describe successful load requests.
+pub fn timing_section(
+    connect: ConnectSummary,
+    has_success: bool,
+    ttfb: RequestPhaseStats,
+    download: RequestPhaseStats,
+    dials: u64,
+    reuses: u64,
+) -> str {
+    let ConnectSummary { probes, host_is_ip, https, dns, tcp, tls, note } = connect
+    let s: str = "\nTiming Breakdown:\n"
+    s.push("  Connection setup (${probes} probes, fresh connections, before load):\n")
+    let dns_missing: str = if host_is_ip { "N/A (IP literal)" } else { "N/A" }
+    let tls_missing: str = if https { "N/A" } else { "N/A (http)" }
+    s.push(phase_line("DNS lookup", dns, dns_missing))
+    s.push(phase_line("TCP connect", tcp, "N/A"))
+    s.push(phase_line("TLS handshake", tls, tls_missing))
+    match note {
+        .Some(message) => s.push("  Probe note: $message\n"),
+        .None => (),
+    }
+    if has_success {
+        s.push("  Per request (successful responses):\n")
+        s.push(request_line("TTFB", ttfb))
+        s.push(request_line("Download", download))
+    }
+    let total_conn: u64 = dials + reuses
+    let reuse_pct: f64 = if total_conn > 0 {
+        reuses.to_f64() * 100.0 / total_conn.to_f64()
+    } else {
+        0.0
+    }
+    let pct: str = std.text.fmt_f64_fixed(reuse_pct, 2)
+    s.push("  Connections: ${dials} dialed, ${reuses} reused (${pct}% reused)\n")
+    s
+}

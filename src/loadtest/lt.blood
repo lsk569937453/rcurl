@@ -3,6 +3,7 @@ namespace rcurl.ltcmd
 @derive(Copy, std.Show)
 pub struct ResponseStat {
     pub time_ns: u64,
+    pub ttfb_ns: u64,
     pub status: u16,
     pub content_length: u64,
 }
@@ -45,31 +46,41 @@ priv fn describe_failure(err: http.ClientError, method: http.Method, url: str) -
     detail
 }
 
+priv fn close_body_quiet(move body: http.BodyHandle) needs { http.Client } {
+    http.Client.close_body(move body) ?? ()
+}
+
 priv fn send_once(template: http.ClientRequest) -> Result<ResponseStat, str> needs { http.Client, std.sys.Clock } {
     let req = template.clone()
     let method: http.Method = req.method
     let url: str = req.url.clone()
     let timer = std.time.Timer.start()
-    let result: Result<http.ClientResponse, str> = try {
-        .Ok(http.Client.execute(req)?)
+    let result: Result<ResponseStat, str> = try {
+        let opened: http.OpenedResponse = http.Client.open(req)?
+        let ttfb_ns: u64 = timer.elapsed_ns()
+        let (status, headers, body): (u16, http.ClientHeaders, http.BodyHandle) = http.OpenedResponse.into_parts(move opened)
+        defer close_body_quiet(move body)
+        let content_length: u64 = match headers.get("content-length") {
+            .Some(text) => rcurl.common.parse_u64(text) ?? 0,
+            .None => 0,
+        }
+        loop {
+            let chunk: http.ClientBodyChunk = http.Client.read_body(mut body, 65536)?
+            if chunk.done {
+                break
+            }
+        }
+        let elapsed_ns: u64 = timer.elapsed_ns()
+        .Ok(ResponseStat {
+            time_ns: elapsed_ns,
+            ttfb_ns,
+            status,
+            content_length,
+        })
     } catch {
         e => .Err(describe_failure(e, method, url)),
     }
-    let elapsed_ns: u64 = timer.elapsed_ns()
-    match result {
-        .Ok(resp) => {
-            let content_length: u64 = match resp.header("content-length") {
-                .Some(text) => rcurl.common.parse_u64(text) ?? 0,
-                .None => 0,
-            }
-            .Ok(ResponseStat {
-                time_ns: elapsed_ns,
-                status: resp.status,
-                content_length,
-            })
-        }
-        .Err(message) => .Err(message),
-    }
+    result
 }
 
 priv fn worker_requests(template: http.ClientRequest, count: u64) -> WorkerBatch needs { http.Client, std.sys.Clock } {
@@ -99,15 +110,7 @@ priv fn worker_duration(template: http.ClientRequest, deadline_ns: u64) -> Worke
 }
 
 priv fn format_latency_ns(ns: u64) -> str {
-    if ns >= 1_000_000_000 {
-        "${std.text.fmt_f64_fixed(ns.to_f64() / 1_000_000_000.0, 2)} s"
-    } else if ns >= 1_000_000 {
-        "${std.text.fmt_f64_fixed(ns.to_f64() / 1_000_000.0, 2)} ms"
-    } else if ns >= 1000 {
-        "${std.text.fmt_f64_fixed(ns.to_f64() / 1000.0, 2)} µs"
-    } else {
-        "${ns} ns"
-    }
+    rcurl.ltprobe.format_ns(ns)
 }
 
 priv fn status_description(code: u16) -> str {
@@ -133,7 +136,40 @@ pub fn quantile(sorted: [u64], p: u64) -> u64 {
     }
 }
 
-priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, errors: Vec<ErrorStat>, total_bytes: u64) needs { std.sys.Stdio } {
+priv fn request_phase_stats(sorted: [u64], sum: u64) -> rcurl.ltprobe.RequestPhaseStats {
+    let n: u64 = sorted.len()
+    if n == 0 {
+        return rcurl.ltprobe.RequestPhaseStats {
+            avg_ns: 0,
+            min_ns: 0,
+            max_ns: 0,
+            p50_ns: 0,
+            p90_ns: 0,
+            p95_ns: 0,
+            p99_ns: 0,
+        }
+    }
+    rcurl.ltprobe.RequestPhaseStats {
+        avg_ns: sum / n,
+        min_ns: sorted[0],
+        max_ns: sorted[n - 1],
+        p50_ns: quantile(sorted, 50),
+        p90_ns: quantile(sorted, 90),
+        p95_ns: quantile(sorted, 95),
+        p99_ns: quantile(sorted, 99),
+    }
+}
+
+priv fn print_results(
+    url: str,
+    duration_ns: u64,
+    responses: Vec<ResponseStat>,
+    errors: Vec<ErrorStat>,
+    total_bytes: u64,
+    connect: rcurl.ltprobe.ConnectSummary,
+    dials: u64,
+    reuses: u64,
+) needs { std.sys.Stdio } {
     let error_count: u64 = 0
     let i: u64 = 0
     while i < errors.len() {
@@ -151,11 +187,20 @@ priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, 
     let rps: f64 = if duration_secs > 0.0 { total_requests.to_f64() / duration_secs } else { 0.0 }
 
     let latencies: Vec<u64> = []
+    let ttfb_latencies: Vec<u64> = []
+    let download_latencies: Vec<u64> = []
     let status_codes: Vec<(u16, u64)> = []
     let sum: u64 = 0
+    let ttfb_sum: u64 = 0
+    let download_sum: u64 = 0
     for resp in responses {
         latencies.push(resp.time_ns)
         sum += resp.time_ns
+        let download_ns: u64 = if resp.time_ns >= resp.ttfb_ns { resp.time_ns - resp.ttfb_ns } else { 0 }
+        ttfb_latencies.push(resp.ttfb_ns)
+        ttfb_sum += resp.ttfb_ns
+        download_latencies.push(download_ns)
+        download_sum += download_ns
         let found = for k in 0..status_codes.len() {
             if status_codes[k].0 == resp.status {
                 status_codes[k].1 += 1
@@ -167,12 +212,24 @@ priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, 
         }
     }
     latencies.sort()
+    ttfb_latencies.sort()
+    download_latencies.sort()
     status_codes.sort_by { a, b => a.0.cmp(b.0) }
 
     let n: u64 = latencies.len()
     let min: u64 = if n > 0 { latencies[0] } else { 0 }
     let max: u64 = if n > 0 { latencies[n - 1] } else { 0 }
     let mean: u64 = if n > 0 { sum / n } else { 0 }
+    let ttfb_stats: rcurl.ltprobe.RequestPhaseStats = request_phase_stats(ttfb_latencies, ttfb_sum)
+    let download_stats: rcurl.ltprobe.RequestPhaseStats = request_phase_stats(download_latencies, download_sum)
+    let timing: str = rcurl.ltprobe.timing_section(
+        connect,
+        success_count > 0,
+        ttfb_stats,
+        download_stats,
+        dials,
+        reuses,
+    )
 
     rcurl.common.outln("")
     rcurl.common.outln("=== Load Test Results ===")
@@ -186,6 +243,7 @@ priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, 
     if success_count == 0 {
         rcurl.common.outln("")
         rcurl.common.outln("No responses were recorded.")
+        rcurl.common.out(timing)
     } else {
         rcurl.common.outln("")
         rcurl.common.outln("Latency:")
@@ -196,6 +254,7 @@ priv fn print_results(url: str, duration_ns: u64, responses: Vec<ResponseStat>, 
         rcurl.common.outln("  P90:     ${format_latency_ns(quantile(latencies, 90))}")
         rcurl.common.outln("  P95:     ${format_latency_ns(quantile(latencies, 95))}")
         rcurl.common.outln("  P99:     ${format_latency_ns(quantile(latencies, 99))}")
+        rcurl.common.out(timing)
 
         rcurl.common.outln("")
         rcurl.common.outln("Status Codes:")
@@ -227,7 +286,17 @@ pub fn run(
     headers: Vec<(str, str)>,
     body: Option<str>,
     timeout_ms: u64,
-) -> u8 needs { std.sys.Host, http.Client, std.tasks.Tasks } {
+) -> u8 needs {
+    std.sys.Host,
+    std.sys.Clock,
+    std.sys.Dns,
+    std.sys.Net,
+    std.sys.TlsRoots,
+    http.Client,
+    http.ClientReactorCtrl,
+    tls.Tls,
+    std.tasks.Tasks,
+} {
     let _ = o
     let body_bytes: Option<Vec<u8>> = match body {
         .None => .None,
@@ -276,7 +345,20 @@ pub fn run(
         template = template.with_bytes_body(bytes)
     }
 
+    let connect: rcurl.ltprobe.ConnectSummary = match (try http.parse_url(url)) {
+        .Ok(parsed) => {
+            let https: bool = match parsed.scheme {
+                .Https => true,
+                .Http => false,
+            }
+            rcurl.ltprobe.run_probes(parsed.host.clone(), parsed.port, https, timeout_ms, 3)
+        },
+        .Err(_) => rcurl.ltprobe.empty_summary("invalid URL, connection setup probe skipped"),
+    }
+
     let conc: u64 = concurrency.to_u64()
+    let dials_before: u64 = http.ClientReactorCtrl.dials()
+    let reuses_before: u64 = http.ClientReactorCtrl.reuses()
     let start = std.time.Timer.start()
 
     let batches: Vec<WorkerBatch> = []
@@ -310,6 +392,10 @@ pub fn run(
         }
     }
     let duration_ns: u64 = start.elapsed_ns()
+    let dials_after: u64 = http.ClientReactorCtrl.dials()
+    let reuses_after: u64 = http.ClientReactorCtrl.reuses()
+    let dials: u64 = if dials_after >= dials_before { dials_after - dials_before } else { 0 }
+    let reuses: u64 = if reuses_after >= reuses_before { reuses_after - reuses_before } else { 0 }
 
     let responses: Vec<ResponseStat> = []
     let errors: Vec<ErrorStat> = []
@@ -333,6 +419,6 @@ pub fn run(
         }
     }
 
-    print_results(url, duration_ns, responses, errors, total_bytes)
+    print_results(url, duration_ns, responses, errors, total_bytes, connect, dials, reuses)
     0
 }

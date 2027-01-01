@@ -63,6 +63,119 @@ test "lt quantile uses nearest rank" {
     assert rcurl.ltcmd.quantile([1u64], 50) == 1
 }
 
+test "lt connection phase summaries" {
+    assert rcurl.ltprobe.summarize([]) is .None
+    match rcurl.ltprobe.summarize([1000u64]) {
+        .Some(s) => {
+            assert s.samples == 1
+            assert s.avg_ns == 1000
+            assert s.min_ns == 1000
+            assert s.max_ns == 1000
+        },
+        .None => assert false,
+    }
+    let vals: Vec<u64> = []
+    vals.push(100u64)
+    vals.push(200u64)
+    vals.push(300u64)
+    match rcurl.ltprobe.summarize(vals) {
+        .Some(s) => {
+            assert s.samples == 3
+            assert s.avg_ns == 200
+            assert s.min_ns == 100
+            assert s.max_ns == 300
+        },
+        .None => assert false,
+    }
+    assert rcurl.ltprobe.format_ns(1500) == "1.50 µs"
+    assert rcurl.ltprobe.format_ns(1_500_000) == "1.50 ms"
+}
+
+test "lt timing section renders phases and connection reuse" {
+    let ttfb = rcurl.ltprobe.RequestPhaseStats {
+        avg_ns: 2000,
+        min_ns: 1000,
+        max_ns: 3000,
+        p50_ns: 2000,
+        p90_ns: 3000,
+        p95_ns: 3000,
+        p99_ns: 3000,
+    }
+    let download = rcurl.ltprobe.RequestPhaseStats {
+        avg_ns: 500,
+        min_ns: 100,
+        max_ns: 900,
+        p50_ns: 500,
+        p90_ns: 900,
+        p95_ns: 900,
+        p99_ns: 900,
+    }
+    let connect = rcurl.ltprobe.ConnectSummary {
+        probes: 1,
+        host_is_ip: true,
+        https: false,
+        dns: .None,
+        tcp: .Some(rcurl.ltprobe.PhaseSummary {
+            samples: 1,
+            avg_ns: 1000,
+            min_ns: 1000,
+            max_ns: 1000,
+        }),
+        tls: .None,
+        note: .None,
+    }
+    let text = rcurl.ltprobe.timing_section(connect, true, ttfb, download, 10, 90)
+    assert text.contains("Timing Breakdown:")
+    assert text.contains("DNS lookup:")
+    assert text.contains("N/A (IP literal)")
+    assert text.contains("TCP connect:")
+    assert text.contains("TLS handshake:")
+    assert text.contains("N/A (http)")
+    assert text.contains("Per request (successful responses):")
+    assert text.contains("TTFB:")
+    assert text.contains("Download:")
+    assert text.contains("Connections: 10 dialed, 90 reused (90.00% reused)")
+}
+
+test "lt timing section handles https probes, notes and zero successes" {
+    let zero = rcurl.ltprobe.RequestPhaseStats {
+        avg_ns: 0,
+        min_ns: 0,
+        max_ns: 0,
+        p50_ns: 0,
+        p90_ns: 0,
+        p95_ns: 0,
+        p99_ns: 0,
+    }
+    let phase = rcurl.ltprobe.PhaseSummary {
+        samples: 3,
+        avg_ns: 200,
+        min_ns: 100,
+        max_ns: 300,
+    }
+    let tls = rcurl.ltprobe.PhaseSummary {
+        samples: 3,
+        avg_ns: 1500,
+        min_ns: 1000,
+        max_ns: 2000,
+    }
+    let connect = rcurl.ltprobe.ConnectSummary {
+        probes: 3,
+        host_is_ip: false,
+        https: true,
+        dns: .Some(phase),
+        tcp: .Some(phase),
+        tls: .Some(tls),
+        note: .Some("1/3 probes failed"),
+    }
+    let text = rcurl.ltprobe.timing_section(connect, false, zero, zero, 0, 0)
+    assert text.contains("Probe note: 1/3 probes failed")
+    assert text.contains("1.50 µs")
+    assert !text.contains("Per request")
+    assert !text.contains("N/A (http)")
+    assert text.contains("Connections: 0 dialed, 0 reused (0.00% reused)")
+}
+
 test "pull classification and arguments" {
     assert rcurl.pullcmd.classify("fatal: could not read Username for 'https://x': terminal prompts disabled") is .Authentication
     assert rcurl.pullcmd.classify("error: Your local changes to the following files would be overwritten by merge:") is .LocalChanges

@@ -112,9 +112,16 @@ formats are ported from the Rust implementation:
   bodies support `Content-Length`, chunked transfer coding and `Expect: 100-continue`.
 - **`lt`** – request-count and duration modes, concurrent workers (one task per worker via
   `scope`/`fork`), per-request timeout (client phase timeouts) over the shared keep-alive pool,
-  latency min/max/avg and P50/P90/P95/P99, status-code and deduplicated error tables. Failed
-  requests are counted in `Total Requests` and in the percentage denominators, with a separate
-  `Success Rate` line and an error summary including each failure's share.
+  latency min/max/avg and P50/P90/P95/P99, status-code and deduplicated error tables. Responses
+  are read as a stream so each request also reports TTFB (request start to response head) and
+  download time (response head to body completion), each with its own min/avg/max and
+  P50/P90/P95/P99. Before the timed run, three fresh-connection probes measure DNS lookup, TCP
+  connect and TLS handshake (HTTPS only), and the report includes the reactor's dial/reuse
+  counts for the load window. Probe samples never enter request latency percentiles: TTFB
+  includes connection setup only for requests that open a new connection and is server wait
+  time for reused keep-alive connections. Failed requests are counted in `Total Requests` and
+  in the percentage denominators, with a separate `Success Rate` line and an error summary
+  including each failure's share.
 - **`pull`** – scans for `.git` roots with the vendored `walk` package (ignores + skip list),
   parses remotes/HEAD/upstream from `.git/config` and `.git/HEAD`, prefers the tracked upstream,
   supports `--dry-run`, `-j N` (parallel `git pull --no-edit` with captured output via

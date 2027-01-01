@@ -1,7 +1,19 @@
 namespace rcurl.dispatch
 
 /// Runs the parsed command.
-pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks, tls.Tls, std.Log } {
+pub fn run(o: rcurl.cli.CliOptions) -> u8 needs {
+    std.sys.Host,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Dns,
+    std.sys.Net,
+    std.sys.TlsRoots,
+    http.Client,
+    http.ClientReactorCtrl,
+    std.tasks.Tasks,
+    tls.Tls,
+    std.Log,
+} {
     match o.quick {
         .None => match o.url {
             .Some(u) => {

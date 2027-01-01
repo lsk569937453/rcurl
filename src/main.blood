@@ -2,6 +2,9 @@ namespace rcurl
 
 priv fn run_command(parsed: rcurl.cli.CliOptions, args: Vec<str>) -> u8 needs {
     std.sys.Host,
+    std.sys.Dns,
+    std.sys.Net,
+    std.sys.TlsRoots,
     std.Log,
     std.tasks.Tasks,
     std.os.Libc,
@@ -9,6 +12,7 @@ priv fn run_command(parsed: rcurl.cli.CliOptions, args: Vec<str>) -> u8 needs {
     terminal.HostSys,
     terminal.TermWakeCtlSys,
     http.Client,
+    http.ClientReactorCtrl,
     tls.Tls,
     rcurl.interactive.WinConsoleInputSys,
 } {
