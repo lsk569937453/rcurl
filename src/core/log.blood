@@ -5,9 +5,6 @@ pub fn default_dir() -> str {
     "logs"
 }
 
-/// Target name used for structured log events.
-pub const TARGET: str = "rcurl"
-
 /// Converts epoch nanoseconds to a UTC+8 (Beijing time) DateTime.
 priv fn beijing_dt(ns: i64) -> std.time.DateTime {
     std.time.at_offset(std.time.Timestamp { ns }, 8 * 3600)

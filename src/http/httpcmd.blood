@@ -294,22 +294,22 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
     let url: str = match o.url {
         .Some(u) => u.clone(),
         .None => {
-            std.Log.log(.Error, rcurl.log.TARGET, "URL is required\n")
+            std.Log.error("URL is required\n")
             return 1
         }
     }
-    std.Log.log(.Debug, rcurl.log.TARGET, "http request", [.Str("url", url)])
+    std.Log.debug("http request", [.Str("url", url)])
 
     let wants_info = o.tls_info || o.cert_info || o.tls_info_json || o.cert_info_json
     if wants_info && is_https(url) {
-        std.Log.log(.Debug, rcurl.log.TARGET, "http: delegating to tlsinfo")
+        std.Log.debug("http: delegating to tlsinfo")
         return rcurl.tlsinfo.run(o)
     }
     if o.http2 || o.http2_prior_knowledge {
-        std.Log.log(.Warn, rcurl.log.TARGET, "[rcurl: warning] HTTP/2 is not available in this build; using HTTP/1.1\n")
+        std.Log.warn("[rcurl: warning] HTTP/2 is not available in this build; using HTTP/1.1\n")
     }
     if needs_external(o) || proxy_applies(o, url) {
-        std.Log.log(.Debug, rcurl.log.TARGET, "http: delegating to external curl backend")
+        std.Log.debug("http: delegating to external curl backend")
         return rcurl.external.run(o)
     }
 
@@ -318,7 +318,7 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
 
     while count < MAX_REDIRECTS {
         let https = is_https(url)
-        std.Log.log(.Debug, rcurl.log.TARGET, "http request attempt", [
+        std.Log.debug("http request attempt", [
             .Str("url", url),
             .Bool("https", https),
         ])
@@ -326,11 +326,11 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
             .Ok(r) => r,
             .Err(msg) => {
                 let detail = "An error occurred:\n$msg\n"
-                std.Log.log(.Error, rcurl.log.TARGET, detail)
+                std.Log.error(detail)
                 return 1
             }
         }
-        std.Log.log(.Debug, rcurl.log.TARGET, "http: request built")
+        std.Log.debug("http: request built")
         if o.verbosity >= 1 {
             log_request(req, o)
         }
@@ -338,12 +338,12 @@ pub fn run(o: rcurl.cli.CliOptions) -> u8 needs { std.sys.Host, std.sys.Fs, std.
         let execute_timer = std.time.Timer.start()
         let resp: http.ClientResponse = try { http.Client.execute(req)? } catch { e => {
             let detail = "An error occurred:\n$e\n"
-            std.Log.log(.Error, rcurl.log.TARGET, detail)
+            std.Log.error(detail)
             return 1
         } }
         let elapsed_ms: u64 = execute_timer.elapsed_ms()
         let total_ms: u64 = start.elapsed_ms()
-        std.Log.log(.Debug, rcurl.log.TARGET, "http response", [
+        std.Log.debug("http response", [
             .Uint("status", resp.status.to_u64()),
             .Uint("elapsed_ms", elapsed_ms),
         ])

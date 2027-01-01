@@ -13,36 +13,36 @@ priv fn run_command(parsed: rcurl.cli.CliOptions, args: Vec<str>) -> u8 needs {
     rcurl.interactive.WinConsoleInputSys,
 } {
     if parsed.log {
-        std.Log.log(.Debug, rcurl.log.TARGET, "log enabled", [.Str("path", rcurl.log.daily_path())])
+        std.Log.debug("log enabled", [.Str("path", rcurl.log.daily_path())])
         let raw: Vec<str> = []
         for a in args {
             raw.push(a.clone())
         }
-        std.Log.log(.Debug, rcurl.log.TARGET, "argv", [.Str("argv", rcurl.common.join(raw, " "))])
+        std.Log.debug("argv", [.Str("argv", rcurl.common.join(raw, " "))])
     }
     if parsed.show_help {
-        std.Log.log(.Info, rcurl.log.TARGET, rcurl.cli.HELP)
+        std.Log.info(rcurl.cli.HELP)
         return rcurl.cli.EXIT_OK
     }
     if parsed.show_version {
-        std.Log.log(.Info, rcurl.log.TARGET, "rcurl ${rcurl.cli.VERSION}\n")
+        std.Log.info("rcurl ${rcurl.cli.VERSION}\n")
         return rcurl.cli.EXIT_OK
     }
     if parsed.url is .None && parsed.quick is .None {
-        std.Log.log(.Debug, rcurl.log.TARGET, "entering interactive mode")
+        std.Log.debug("entering interactive mode")
         return rcurl.interactive.run(parsed)
     }
     let command = rcurl.history.command_from_cli(parsed)
-    std.Log.log(.Debug, rcurl.log.TARGET, "command", [.Str("command", command)])
+    std.Log.debug("command", [.Str("command", command)])
     match rcurl.history.save_request(command) {
-        .Ok(_) => std.Log.log(.Debug, rcurl.log.TARGET, "history saved"),
+        .Ok(_) => std.Log.debug("history saved"),
         .Err(message) => {
-            std.Log.log(.Warn, rcurl.log.TARGET, "Warning: Failed to save request history: $message\n")
+            std.Log.warn("Warning: Failed to save request history: $message\n")
         },
     }
-    std.Log.log(.Debug, rcurl.log.TARGET, "dispatching command")
+    std.Log.debug("dispatching command")
     let code = rcurl.dispatch.run(parsed)
-    std.Log.log(.Debug, rcurl.log.TARGET, "exited", [.Uint("exit_code", code.to_u64())])
+    std.Log.debug("exited", [.Uint("exit_code", code.to_u64())])
     code
 }
 
@@ -69,7 +69,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let parsed = rcurl.cli.parse(args) catch { e => {
             let message = "error: ${e.message}\n"
-            std.Log.log(.Error, rcurl.log.TARGET, message)
+            std.Log.error(message)
             return rcurl.cli.EXIT_USAGE
         } }
         if parsed.log {
@@ -83,7 +83,7 @@ pub fn main() -> u8 {
                 .Ok(code) => return code,
                 .Err(err) => {
                     let warning = "Warning: Failed to initialize log file: ${err}\n"
-                    std.Log.log(.Warn, rcurl.log.TARGET, warning)
+                    std.Log.warn(warning)
                     return run_command(parsed, args)
                 },
             }

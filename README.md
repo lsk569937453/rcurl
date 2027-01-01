@@ -87,8 +87,8 @@ formats are ported from the Rust implementation:
   TLS 1.3 via the vendored `tls` package) instead of shelling out to `curl`.
 - **Structured logging** – `std.Log` drives both console output and logging: the rcurl
   `Console` sink prints `Info`+ events to stdout/stderr (so user-facing output is one
-  `std.Log.log` call), and `-L/--log` stacks the `log` package's `log.File` sink underneath to
-  also append JSONL records (target `rcurl`, structured fields, `Debug`+ events) to
+  `std.Log.info/warn/error` call), and `-L/--log` stacks the `log` package's `log.File` sink
+  around it to also append JSONL records (structured fields, `Debug`+ events) to
   `logs/rcurl-YYYYMMDD.log` and create the `logs/` directory on demand.
 - **History** – `~/.rcurl/rcurl.req` (pretty JSON), deduplicated newest-first, with the same
   canonical command reconstruction (including quote escaping and default-value elision).
